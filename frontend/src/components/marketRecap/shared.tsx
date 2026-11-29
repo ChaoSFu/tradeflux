@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { cn } from '@/utils/cn'
-import type { AttributeType, ModuleMeta, Posture, ResponseStatus, Scenario, SectorTier } from '@/api/marketRecap'
+import type { AttributeType, ModuleMeta, Posture, ResponseStatus, Scenario, SectorTier, StockFacts } from '@/api/marketRecap'
 
 export { NUM, fmtPct, pctCls, StockLink } from '@/components/largeCap/shared'
 
@@ -92,18 +92,37 @@ export function Manual({ title, hint, children }: { title: string; hint?: string
   )
 }
 
-export function Facts({ title, meta, children }: { title: string; meta?: ModuleMeta; children: ReactNode }) {
+/**
+ * 只读数据块。给了 onToggle 就是可折叠的（2026-11-30：板块关联一只票挂二十个板块时太长，默认收起）：
+ * 收起时 children 不渲染——里面的查询也就不发，点开才取。
+ */
+export function Facts({ title, meta, children, open = true, onToggle }: {
+  title: string
+  meta?: ModuleMeta
+  children: ReactNode
+  open?: boolean
+  onToggle?: () => void
+}) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <span className="text-[10px] px-1 rounded bg-bg-elevated text-text-muted">数据</span>
-        <span className="text-xs font-medium text-text-secondary">{title}</span>
+        {onToggle ? (
+          <button onClick={onToggle} className="text-xs font-medium text-text-secondary hover:text-text-primary text-left">
+            <span className="inline-block w-3 text-text-muted">{open ? '▾' : '▸'}</span>{title}
+          </button>
+        ) : <span className="text-xs font-medium text-text-secondary">{title}</span>}
+        {onToggle && (
+          <button onClick={onToggle} className="text-[11px] text-accent hover:underline shrink-0">
+            {open ? '收起' : '展开'}
+          </button>
+        )}
         <MetaBadge meta={meta} />
         {meta?.note && meta.status !== 'ok' && (
           <span className="text-[11px] text-text-muted truncate max-w-[40rem]" title={meta.note}>{meta.note}</span>
         )}
       </div>
-      {children}
+      {open && children}
     </div>
   )
 }
@@ -132,4 +151,52 @@ export const DIR_LABEL = { up: '↑', down: '↓', flat: '→' } as const
 export const SECTOR_STATE_ZH: Record<string, string> = {
   ACCELERATION: '加速', MAIN_RISE: '主升', IGNITION: '点火', CLIMAX: '高潮',
   DIVERGENCE: '分歧', WEAKENING: '转弱', NONE: '无', UNKNOWN: '未知',
+}
+
+
+// ── 表头点击排序（2026-11-30 从「板块关联」抽出来，「其他关联」共用同一套交互）──────────────
+// 点一次高→低，再点低→高，第三次恢复默认顺序；没数据的始终排最后
+
+/** 按个股当日事实排的几列。涨停·首封：板数多的在前，同板数首封早的在前；没涨停的不参与（排最后） */
+export type FactSortKey = 'pct' | 'pct_5d' | 'pct_20d' | 'seal' | 'amount'
+
+export function factSortVal(f: StockFacts | null | undefined, k: FactSortKey): number | null {
+  if (!f) return null
+  if (k === 'amount') return f.amount_yi
+  if (k !== 'seal') return f[k]
+  if (!f.is_limit_up) return null
+  const [h, m, s] = (f.first_limit_time ?? '23:59:59').split(':').map(Number)
+  return (f.board_count || 1) * 1e5 - (h * 3600 + m * 60 + s)
+}
+
+export function useClickSort<K extends string>() {
+  const [sort, setSort] = useState<{ key: K; desc: boolean } | null>(null)
+  const clickSort = (key: K) =>
+    setSort((p) => (p?.key !== key ? { key, desc: true } : p.desc ? { key, desc: false } : null))
+  const ordered = <T,>(xs: T[], val: (x: T, k: K) => number | null): T[] => {
+    if (!sort) return xs
+    return [...xs].sort((a, b) => {
+      const x = val(a, sort.key), y = val(b, sort.key)
+      if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1
+      return sort.desc ? y - x : x - y
+    })
+  }
+  return { sort, clickSort, ordered }
+}
+
+/** 可点的表头文字：当前排序列标蓝、带 ↓ / ↑ */
+export function SortLabel<K extends string>({ label, col, sort, onClick, title }: {
+  label: string
+  col: K
+  sort: { key: K; desc: boolean } | null
+  onClick: (k: K) => void
+  title?: string
+}) {
+  const on = sort?.key === col
+  return (
+    <button onClick={() => onClick(col)} title={title ?? '点击排序：高→低 / 低→高 / 恢复默认'}
+            className={cn('hover:text-text-primary', on && 'text-accent')}>
+      {label}{on ? (sort!.desc ? ' ↓' : ' ↑') : ''}
+    </button>
+  )
 }

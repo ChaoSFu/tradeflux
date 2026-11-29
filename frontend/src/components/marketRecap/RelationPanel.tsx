@@ -10,7 +10,10 @@ import { StockPicker } from '@/components/common/StockPicker'
 import { cn } from '@/utils/cn'
 import { EventBadge } from './CorePoolPanel'
 import { SectorPeersPanel } from './SectorPeersPanel'
-import { ATTR_LABEL, BASIS_LABEL, BASIS_OF, Facts, INPUT, Manual, NUM, RESPONSE_LABEL, StockLink, basisText, fmtPct, pctCls } from './shared'
+import {
+  ATTR_LABEL, BASIS_LABEL, BASIS_OF, Facts, INPUT, Manual, NUM, RESPONSE_LABEL, SortLabel, StockLink, basisText,
+  factSortVal, fmtPct, pctCls, useClickSort, type FactSortKey,
+} from './shared'
 
 const ATTR_ORDER: AttributeType[] = ['industry', 'event', 'concept', 'manual', 'history', 'structure', 'name']
 const TIMED: ResponseStatus[] = ['leading', 'sync', 'lagging']
@@ -24,6 +27,17 @@ const SYS_TONE: Record<SystemResponse, string> = {
   limit_up: 'text-up', up_response: 'text-up', independent_strong: 'text-accent', not_met: 'text-text-muted', insufficient: 'text-warn',
 }
 type Row = LeaderRelations['relations'][number]
+
+// 可点表头排序的列。系统响应按强弱排：已涨停 > 满足上涨响应 > 独立走强 > 尚未满足；数据不足的不参与（排最后）
+type RelSortKey = FactSortKey | 'sys'
+const REL_SORT_COL: Record<string, RelSortKey> = {
+  今日: 'pct', '5日': 'pct_5d', '20日': 'pct_20d', '涨停·首封': 'seal', 成交额: 'amount', 系统响应: 'sys',
+}
+const SYS_RANK: Record<SystemResponse, number | null> = {
+  limit_up: 4, up_response: 3, independent_strong: 2, not_met: 1, insufficient: null,
+}
+const relSortVal = (r: Row, k: RelSortKey): number | null =>
+  k === 'sys' ? SYS_RANK[r.system_response] ?? null : factSortVal(r.facts, k)
 
 /**
  * 基础原因（2026-11-22 用户要的：「之前的原因」要给出来，选不到再自己写）——就是改版前那几类关联类型。
@@ -254,6 +268,10 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
   const [formErr, setFormErr] = useState('')
   const [showSugg, setShowSugg] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
+  // 表头排序（2026-11-30）：交互跟上面「板块关联」一样，几个分组（产业链 / 共享概念……）一起排
+  const relSort = useClickSort<RelSortKey>()
+  // 板块关联（自动）默认收起（2026-11-30 用户提：一只票挂的概念多时这张卡片太长）；点开才取数据
+  const [peersOpen, setPeersOpen] = useState(false)
 
   if (!leaders.length) {
     return <div className="text-xs text-text-muted">先在人气核心池里点「观察」或「关联研究」，再来这里建关联。</div>
@@ -349,7 +367,8 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
             首封时间只能说明谁先封板，证明不了谁带动谁。高标活跃只是该来看这张表的提醒，关联股要过它自己的买入检查。
           </div>
 
-          <Facts title="① 板块关联（自动）：高标所在的每个板块，当天同板块的活跃股">
+          <Facts title="① 板块关联（自动）：高标所在的每个板块，当天同板块的活跃股"
+                 open={peersOpen} onToggle={() => setPeersOpen((v) => !v)}>
             <SectorPeersPanel code={code!} date={date} adopted={adopted} readOnly={readOnly}
                               onWatch={watchCode} onPlan={onAddPlan} onAdopt={adoptSector}
                               mainline={mainline} onAddSector={onAddSector} />
@@ -368,13 +387,19 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-text-muted border-b border-bg-border">
-                      {['关联股', '属性', '依据', '依据说明 / 来源', '今日', '5日', '20日', '涨停·首封', '成交额', '系统响应', '人工记录', '核验', ''].map((h, i) => (
-                        <th key={h + i} className={cn('px-2 py-1 font-medium whitespace-nowrap', i >= 4 && i <= 8 ? 'text-right' : 'text-left')}>{h}</th>
-                      ))}
+                      {['关联股', '属性', '依据', '依据说明 / 来源', '今日', '5日', '20日', '涨停·首封', '成交额', '系统响应', '人工记录', '核验', ''].map((h, i) => {
+                        const k = REL_SORT_COL[h]
+                        return (
+                          <th key={h + i} className={cn('px-2 py-1 font-medium whitespace-nowrap', i >= 4 && i <= 8 ? 'text-right' : 'text-left')}>
+                            {!k ? h : <SortLabel label={h} col={k} sort={relSort.sort} onClick={relSort.clickSort}
+                                                 title="点击排序：高→低 / 低→高 / 恢复默认（几个分组一起排）" />}
+                          </th>
+                        )
+                      })}
                     </tr>
                   </thead>
                   <tbody>
-                    {rs.map((r) => <RelationRow key={r.id} r={r} date={date} leaderTime={leaderTime} labels={sum!.response_labels}
+                    {relSort.ordered([...rs], relSortVal).map((r) => <RelationRow key={r.id} r={r} date={date} leaderTime={leaderTime} labels={sum!.response_labels}
                                                 onChanged={refresh} onWatch={onWatch} onPlan={onPlan} readOnly={readOnly} />)}
                   </tbody>
                 </table>

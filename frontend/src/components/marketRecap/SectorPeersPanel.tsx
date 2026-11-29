@@ -1,9 +1,8 @@
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchSectorPeers, type Plan, type StockFacts, type SystemResponse } from '@/api/marketRecap'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { cn } from '@/utils/cn'
-import { NUM, StockLink, fmtPct, pctCls } from './shared'
+import { NUM, SortLabel, StockLink, factSortVal, fmtPct, pctCls, useClickSort } from './shared'
 
 const ACTIVE_ZH = { strong: '强势池', limit_up: '涨停', limit_down: '跌停' } as const
 const SYS_TONE: Record<SystemResponse, string> = {
@@ -22,13 +21,7 @@ type PeerRow = { facts: StockFacts | null; limit_up_5d: number | null; limit_up_
 function sortVal(r: PeerRow, k: SortKey): number | null {
   if (k === 'lu5') return r.limit_up_5d
   if (k === 'lu20') return r.limit_up_20d
-  const f = r.facts
-  if (!f) return null
-  if (k === 'amount') return f.amount_yi
-  if (k !== 'seal') return f[k]
-  if (!f.is_limit_up) return null
-  const [h, m, s] = (f.first_limit_time ?? '23:59:59').split(':').map(Number)
-  return (f.board_count || 1) * 1e5 - (h * 3600 + m * 60 + s)
+  return factSortVal(r.facts, k)
 }
 
 /**
@@ -49,17 +42,8 @@ export function SectorPeersPanel({ code, date, adopted, onWatch, onPlan, onAdopt
 }) {
   const { data, isLoading, isError, error } = useQuery({ queryKey: ['recap-sector-peers', code, date], queryFn: () => fetchSectorPeers(code, date) })
   // 所有板块卡片共用一个排序：点一次高→低，再点低→高，第三次恢复默认（涨停在前）。没数据的始终排最后
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean } | null>(null)
-  const clickSort = (key: SortKey) =>
-    setSort((p) => (p?.key !== key ? { key, desc: true } : p.desc ? { key, desc: false } : null))
-  const ordered = <T extends PeerRow>(xs: T[]): T[] => {
-    if (!sort) return xs
-    return [...xs].sort((a, b) => {
-      const x = sortVal(a, sort.key), y = sortVal(b, sort.key)
-      if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1
-      return sort.desc ? y - x : x - y
-    })
-  }
+  const { sort, clickSort, ordered: orderBy } = useClickSort<SortKey>()
+  const ordered = <T extends PeerRow>(xs: T[]): T[] => orderBy(xs, sortVal)
   if (isLoading) return <LoadingSpinner />
   if (isError) return <div className="text-xs text-down">板块关联读取失败：{(error as Error)?.message}</div>
   if (!data || data.status !== 'ok') return <div className="text-xs text-text-muted">{data?.note ?? '没有板块关联'}</div>
@@ -94,16 +78,11 @@ export function SectorPeersPanel({ code, date, adopted, onWatch, onPlan, onAdopt
                     <tr className="text-text-muted border-b border-bg-border">
                       {HEADERS.map((h, i) => {
                         const k = SORT_COL[h]
-                        const on = !!k && sort?.key === k
                         return (
                           <th key={h + i} className={cn('px-1.5 py-0.5 font-medium', i >= 2 && i <= 8 ? 'text-right' : 'text-left')}
                               title={k === 'lu5' || k === 'lu20' ? LU_TITLE : undefined}>
-                            {!k ? h : (
-                              <button onClick={() => clickSort(k)} title="点击排序：高→低 / 低→高 / 恢复默认（所有板块一起排）"
-                                      className={cn('hover:text-text-primary', on && 'text-accent')}>
-                                {h}{on ? (sort!.desc ? ' ↓' : ' ↑') : ''}
-                              </button>
-                            )}
+                            {!k ? h : <SortLabel label={h} col={k} sort={sort} onClick={clickSort}
+                                                 title="点击排序：高→低 / 低→高 / 恢复默认（所有板块一起排）" />}
                           </th>
                         )
                       })}
