@@ -671,6 +671,28 @@ class TestPoolSectorLink:
             "A 对 B 有两条（芯片概念 + 事件），关联股只算 1 只"
         assert len(self._links(db, self.A)) == 2
 
+    def test_观察池列表带关联股平均涨幅(self, db, cal):
+        """2026-11-30：观察池列表补「关联股均涨」——关联股按股票去重、当天涨跌幅的简单平均，没涨跌幅的不算。"""
+        from app.auth import require_auth
+        from app.database import get_db
+        from app.routers import market_recap
+        self._seed(db)
+        for c in (self.A, self.B, self.C):
+            store.add_watch(db, U, c, D1)
+        ids = {s.code: s.id for s in db.query(Stock).filter(Stock.code.in_([self.B, self.C]))}
+        db.add_all([StockDailySnapshot(stock_id=ids[self.B], date=D3, close_price=10.0, pct_change=5.0),
+                    StockDailySnapshot(stock_id=ids[self.C], date=D3, close_price=10.0, pct_change=-1.0)])
+        db.commit()
+        app = FastAPI()
+        app.include_router(market_recap.router)
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[require_auth] = lambda: U
+        res = TestClient(app).get(f"/market-recap/{D3.isoformat()}")
+        assert res.status_code == 200, res.text
+        w = {x["code"]: x for x in res.json()["watch_pool"]}
+        assert (w[self.A]["relations"], w[self.A]["related_avg_pct"], w[self.A]["related_with_pct"]) == (2, 2.0, 2)
+        assert (w[self.B]["related_avg_pct"], w[self.B]["related_with_pct"]) == (None, 0), "关联股 A 当天没有涨跌幅"
+
     def test_打开复盘页清掉已出池的自动关联(self, db, cal):
         """改版前出池的（比如 11-30 的阳光照明）：自动关联还挂着，打开复盘页时清掉，不用手动。"""
         from app.auth import require_auth

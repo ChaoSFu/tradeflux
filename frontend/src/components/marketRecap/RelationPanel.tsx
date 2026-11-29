@@ -11,7 +11,7 @@ import { cn } from '@/utils/cn'
 import { EventBadge } from './CorePoolPanel'
 import { SectorPeersPanel } from './SectorPeersPanel'
 import {
-  ATTR_LABEL, BASIS_LABEL, BASIS_OF, Facts, INPUT, Manual, NUM, RESPONSE_LABEL, SortLabel, StockLink, basisText,
+  ATTR_LABEL, BASIS_LABEL, BASIS_OF, INPUT, Manual, NUM, RESPONSE_LABEL, SortLabel, StockLink, basisText,
   factSortVal, fmtPct, pctCls, useClickSort, type FactSortKey,
 } from './shared'
 
@@ -367,12 +367,22 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
             首封时间只能说明谁先封板，证明不了谁带动谁。高标活跃只是该来看这张表的提醒，关联股要过它自己的买入检查。
           </div>
 
-          <Facts title="① 板块关联（自动）：高标所在的每个板块，当天同板块的活跃股"
-                 open={peersOpen} onToggle={() => setPeersOpen((v) => !v)}>
+          {/* ① ② 是同一级的两块，表头样式以 ② 为准（2026-11-30 用户提）；① 默认收起，点开才取数据 */}
+          <div className="flex items-center gap-2 pt-1">
+            <span className="text-[10px] px-1 rounded bg-bg-elevated text-text-muted">数据</span>
+            <button onClick={() => setPeersOpen((v) => !v)}
+                    className="text-xs font-medium text-text-primary hover:text-accent text-left">
+              ① 板块关联（自动：高标所在的每个板块，当天同板块的活跃股）
+            </button>
+            <button onClick={() => setPeersOpen((v) => !v)} className="text-[11px] text-accent hover:underline shrink-0">
+              {peersOpen ? '收起' : '展开'}
+            </button>
+          </div>
+          {peersOpen && (
             <SectorPeersPanel code={code!} date={date} adopted={adopted} readOnly={readOnly}
                               onWatch={watchCode} onPlan={onAddPlan} onAdopt={adoptSector}
                               mainline={mainline} onAddSector={onAddSector} />
-          </Facts>
+          )}
 
           <div className="flex items-center gap-2 pt-1">
             <span className="text-[10px] px-1 rounded bg-purple-400/15 text-purple-300">人工</span>

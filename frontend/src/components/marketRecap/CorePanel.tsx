@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Star, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { addWatch, removeWatch, type RecapContextOk, type RecapDraft, type SectorFact, type SectorPick, type SectorTier, type WatchItem } from '@/api/marketRecap'
 import { cn } from '@/utils/cn'
-import { Facts, INPUT, Manual, NUM, SECTOR_STATE_ZH, StockLink, TIER_LABEL, fmtPct, pctCls } from './shared'
+import { WatchPoolTable } from './WatchPoolTable'
+import { Facts, INPUT, Manual, NUM, SECTOR_STATE_ZH, TIER_LABEL, fmtPct, pctCls } from './shared'
 
 const TIERS: (SectorTier | null)[] = ['core', 'secondary', 'drop', null]
 
@@ -35,7 +36,7 @@ function TierPicker({ value, onChange, disabled }: { value: SectorTier | null; o
   )
 }
 
-export function CorePanel({ ctx, draft, set, pool, date, readOnly, onPoolChanged }: {
+export function CorePanel({ ctx, draft, set, pool, date, readOnly, onPoolChanged, onResearch }: {
   ctx: RecapContextOk
   draft: RecapDraft
   set: (patch: Partial<RecapDraft>) => void
@@ -43,6 +44,7 @@ export function CorePanel({ ctx, draft, set, pool, date, readOnly, onPoolChanged
   date: string
   readOnly: boolean
   onPoolChanged: () => void
+  onResearch?: (code: string, name: string | null) => void
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [err, setErr] = useState('')
@@ -130,27 +132,9 @@ export function CorePanel({ ctx, draft, set, pool, date, readOnly, onPoolChanged
       <Manual title={`我的重点观察池（${pool.length}）`} hint="跨日保留，直到你取消；★ 是要建深入关联图谱的 3~5 只">
         {err && <div className="text-xs text-down">{err}</div>}
         {!pool.length ? <div className="text-xs text-text-muted">还没有观察股：从上面候选里点「观察」，或者直接输代码。</div> : (
-          <div className="flex flex-wrap gap-1.5">
-            {pool.map((w) => (
-              <div key={w.code} className={cn('flex items-center gap-1.5 px-2 py-1 rounded border text-xs',
-                w.deep ? 'border-purple-400/60 bg-purple-400/10' : 'border-bg-border')}>
-                <button disabled={readOnly || busy === w.code} title={w.deep ? '取消深入研究' : '标为深入研究'}
-                        onClick={() => run(w.code, () => addWatch({ code: w.code, date, deep: !w.deep }))}>
-                  <Star className={cn('w-3.5 h-3.5', w.deep ? 'fill-purple-300 text-purple-300' : 'text-text-muted')} />
-                </button>
-                <StockLink code={w.code} name={w.name} hasDetail={w.facts?.has_detail ?? true} />
-                <span className={cn(NUM, pctCls(w.facts?.pct))}>{fmtPct(w.facts?.pct)}</span>
-                {w.facts?.is_limit_up && <span className="text-up text-[10px]">涨停{w.facts.board_count ? `·${w.facts.board_count}板` : ''}</span>}
-                <span className="text-[10px] text-text-muted" title="关联股只数（按股票去重）">关联 {w.relations}</span>
-                <span className="text-[10px] text-text-muted" title="加入观察的日期">{w.added_date.slice(5)}起</span>
-                {!readOnly && (
-                  <button disabled={busy === w.code} title="移出观察池（之前那些天的记录保留）"
-                          onClick={() => run(w.code, () => removeWatch(w.code, date))}
-                          className="text-text-muted hover:text-down"><X className="w-3 h-3" /></button>
-                )}
-              </div>
-            ))}
-          </div>
+          <WatchPoolTable pool={pool} date={date} readOnly={readOnly} busy={busy} onResearch={onResearch}
+                          onToggleDeep={(w) => run(w.code, () => addWatch({ code: w.code, date, deep: !w.deep }))}
+                          onRemove={(w) => run(w.code, () => removeWatch(w.code, date))} />
         )}
         {!readOnly && (
           <form className="flex items-center gap-1.5" onSubmit={(e) => {

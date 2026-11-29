@@ -24,7 +24,7 @@ type SortKey = 'pct_change' | 'pct_change_5d' | 'pct_change_10d' | 'pct_change_2
 const RESTART_ZH: Record<string, string> = { repair_start: '修复启动', repair_confirm: '修复确认' }
 
 /** 一条辨识度依据 → 一个客观标签。只写它实际满足的那条，不合成分数 */
-function sourceTag(s: CoreSource, labels: Record<string, string>): string {
+export function sourceTag(s: CoreSource, labels: Record<string, string>): string {
   const l = labels[s.source] ?? s.source
   if (s.source === 'turnover_repeat') return `成交额 5 日上榜 ${s.value} 次`
   if (s.source === 'lifecycle_restart') return RESTART_ZH[String(s.value)] ?? '生命周期重启'

@@ -203,6 +203,8 @@ export interface WatchItem {
   added_date: string
   relations: number
   facts: StockFacts | null
+  related_avg_pct?: number | null    // 关联股（按股票去重）当天涨跌幅的简单平均
+  related_with_pct?: number          // 算进平均的只数（有当天涨跌幅的）
 }
 
 export interface RecapSummary {
