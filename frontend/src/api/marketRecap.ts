@@ -310,8 +310,11 @@ export interface LeaderRelations {
   leader: { code: string; name: string | null; facts: StockFacts | null; events: string[] }
   relations: (Relation & { system_response: SystemResponse })[]
   suggestions: (Suggestion & { gram_matches?: Record<string, number> })[]
+  // 全部记过的（含关联股不在观察池、因此不显示的）：判「记没记过」用
+  recorded?: { attribute_type: AttributeType; attribute_value: string; related_code: string }[]
   summary: {
     stocks: number
+    hidden_not_in_pool?: number      // 关联股不在重点观察池、所以不显示的只数（2026-11-30）
     by_type: Partial<Record<AttributeType, number>>
     by_response: Partial<Record<SystemResponse, number>>
     response_labels: Record<SystemResponse, string>

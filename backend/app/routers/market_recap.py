@@ -124,8 +124,13 @@ def leader_relations(code: str, date_: date = Query(..., alias="date"), name: Op
     """
     from ..models.market_recap import LeaderActivationEvent
     from ..services.popular_core_service import RESPONSE_LABEL, classify_response
-    rels = store.relations_for(db, user, [code], include_rejected=include_rejected)
+    # 关联股不在重点观察池里的不显示、不计数（2026-11-30 用户定；记录不删，加回观察池就又出来）。
+    # 「记没记过」照旧看全部：名称联想建议去重、板块关联里的「已记」标记
+    pool_codes = [w.stock_code for w in store.watch_pool(db, user, date_)]
+    rels = store.relations_for(db, user, [code], include_rejected=include_rejected, related_in=pool_codes)
     all_rels = store.relations_for(db, user, [code], include_rejected=True)
+    hidden = {r.related_code for r in all_rels
+              if r.confidence_status != "rejected" and r.related_code not in set(pool_codes)}
     facts = ctx_svc.stock_facts(db, [code] + [r.related_code for r in rels], date_)
     resp = store.responses_on(db, user, date_, [r.id for r in rels])
     leader = facts.get(code) or {}
@@ -148,7 +153,10 @@ def leader_relations(code: str, date_: date = Query(..., alias="date"), name: Op
         by_resp[sr] = by_resp.get(sr, 0) + 1
     return {"leader": {"code": code, "name": leader_name, "facts": leader, "events": leader_events},
             "relations": rows, "suggestions": sugg,
+            "recorded": [{"attribute_type": r.attribute_type, "attribute_value": r.attribute_value,
+                          "related_code": r.related_code} for r in all_rels],
             "summary": {"stocks": len({x["related_code"] for x in active}),
+                        "hidden_not_in_pool": len(hidden),
                         "by_type": {k: len(v) for k, v in by_type.items()},
                         "by_response": by_resp, "response_labels": RESPONSE_LABEL,
                         "manual_pending": sum(1 for x in active
@@ -275,7 +283,8 @@ def popular_cores(date_: date = Query(..., alias="date"), db: Session = Depends(
                           "pct_change_5d": (f.get(c) or {}).get("pct_5d"), "pct_change_20d": (f.get(c) or {}).get("pct_20d"),
                           "data_status": {"missing": ["不在当天的人气核心池里，只有基础行情；活跃事件只对池内成员计算"]}})
     rel_n: dict = {}
-    for r in store.relations_for(db, user, [i["stock_code"] for i in items]):
+    # 关联股只数只算在观察池里的（2026-11-30，跟高标关联研究同一口径）
+    for r in store.relations_for(db, user, [i["stock_code"] for i in items], related_in=list(watched)):
         rel_n.setdefault(r.leader_code, set()).add(r.related_code)
     ev_codes = {e["leader_code"] for e in res["events"]}
     events_by: dict = {}
@@ -313,7 +322,8 @@ def get_recap(trade_date: date, db: Session = Depends(get_db), user: str = Depen
     # 关联是双向的：补上功能上线前只记了一个方向的（幂等；删掉 / 否掉的反向不加回）
     store.mirror_relations(db, user)
     pool = store.watch_pool(db, user, trade_date)
-    rels = store.relations_for(db, user, [w.stock_code for w in pool])
+    # 关联股不在观察池里的不算（2026-11-30）：关联股数、关联股均涨都只看池内的
+    rels = store.relations_for(db, user, [w.stock_code for w in pool], related_in=[w.stock_code for w in pool])
     # 按股票去重：同一只关联股挂了几个属性（比如同属五个关注板块）也只算一只，跟人气核心池的「关联股」同一口径
     rel_codes: dict = {}
     for r in rels:

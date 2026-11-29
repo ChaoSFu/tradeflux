@@ -693,6 +693,40 @@ class TestPoolSectorLink:
         assert (w[self.A]["relations"], w[self.A]["related_avg_pct"], w[self.A]["related_with_pct"]) == (2, 2.0, 2)
         assert (w[self.B]["related_avg_pct"], w[self.B]["related_with_pct"]) == (None, 0), "关联股 A 当天没有涨跌幅"
 
+    def test_关联股不在观察池就不显示不计数_加回来再显示(self, db, cal):
+        """2026-11-30 用户定：关联股不在重点观察池里就不显示、相关计数一起更新；记录不删，加回观察池就又出来。"""
+        from app.auth import require_auth
+        from app.database import get_db
+        from app.routers import market_recap
+        self._seed(db)
+        store.add_watch(db, U, self.A, D1)
+        store.add_watch(db, U, self.B, D1)
+        # A 手动记一条名称联想到池外的 C
+        store.upsert_relation(db, U, {"leader_code": self.A, "related_code": self.C, "attribute_type": "name",
+                                      "attribute_value": "名称联想", "source": "manual"}, D2)
+        app = FastAPI()
+        app.include_router(market_recap.router)
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[require_auth] = lambda: U
+        c = TestClient(app)
+
+        def lr():
+            return c.get(f"/market-recap/leader-relations/{self.A}", params={"date": D3.isoformat()}).json()
+        r = lr()
+        assert {x["related_code"] for x in r["relations"]} == {self.B}, "池外的 C 不显示"
+        assert r["summary"]["stocks"] == 1 and r["summary"]["hidden_not_in_pool"] == 1
+        assert self.C in {x["related_code"] for x in r["recorded"]}, "记没记过照样看得到，免得重复记"
+        day = c.get(f"/market-recap/{D3.isoformat()}").json()
+        assert {w["code"]: w["relations"] for w in day["watch_pool"]}[self.A] == 1
+        assert day["summary"]["core"]["relations"] == 2, "观察池里两只互相各一条（A→B、B→A），池外的 C 不算"
+
+        store.add_watch(db, U, self.C, D3)
+        r = lr()
+        assert {x["related_code"] for x in r["relations"]} >= {self.B, self.C}, "C 加回观察池，那条又出来"
+        assert r["summary"]["hidden_not_in_pool"] == 0
+        assert db.query(__import__("app.models.market_recap", fromlist=["LeaderRelation"]).LeaderRelation) \
+            .filter_by(related_code=self.C, source="manual").count() == 1, "中间没删过、没重建"
+
     def test_打开复盘页清掉已出池的自动关联(self, db, cal):
         """改版前出池的（比如 11-30 的阳光照明）：自动关联还挂着，打开复盘页时清掉，不用手动。"""
         from app.auth import require_auth

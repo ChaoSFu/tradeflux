@@ -315,10 +315,14 @@ def reason_history(db: Session, owner: str, limit: int = 50) -> List[dict]:
 
 
 def relations_for(db: Session, owner: str, leader_codes: Iterable[str],
-                  include_rejected: bool = False) -> List[LeaderRelation]:
+                  include_rejected: bool = False,
+                  related_in: Optional[Iterable[str]] = None) -> List[LeaderRelation]:
     """
     「不成立」（rejected）默认不返回：批量忽略关联建议就是记成不成立——留着这条记录，
     建议列表里就不会再冒出来，也查得到当初为什么否掉。
+
+    related_in：只要关联股在这批代码里的（2026-11-30 用户定：关联股不在重点观察池里就不显示、不计数；
+    记录不删，加回观察池就又出来）。展示和计数传观察池；判「记没记过」（建议去重、已记标记）别传。
     """
     codes = list(leader_codes)
     if not codes:
@@ -328,6 +332,8 @@ def relations_for(db: Session, owner: str, leader_codes: Iterable[str],
                  LeaderRelation.removed_at.is_(None)))
     if not include_rejected:
         q = q.filter(LeaderRelation.confidence_status != "rejected")
+    if related_in is not None:
+        q = q.filter(LeaderRelation.related_code.in_(list(related_in)))
     return q.order_by(LeaderRelation.leader_code, LeaderRelation.relation_basis,
                       LeaderRelation.attribute_type, LeaderRelation.id).all()
 
@@ -593,7 +599,8 @@ def summary(db: Session, owner: str, d: date) -> dict:
     g = get_recap(db, owner, d)
     r, plans = g["recap"] or {}, g["plans"]
     pool = watch_pool(db, owner, d)
-    rels = relations_for(db, owner, [w.stock_code for w in pool])
+    pc = [w.stock_code for w in pool]
+    rels = relations_for(db, owner, pc, related_in=pc)       # 关联股不在观察池的不算（2026-11-30）
     resp = responses_on(db, owner, d, [x.id for x in rels])
     judged = sum(1 for x in resp.values() if x.response_status not in ("pending", "unknown"))
     picks = r.get("sector_picks") or []
@@ -637,7 +644,8 @@ def lock(db: Session, owner: str, d: date, cal: Sequence[date], now: datetime,
     if not plans and not rec["flat_plan"]:
         raise RecapError("锁定的是次日预案：至少要有一只候选股，或者明确选「空仓预案」")
     pool = watch_pool(db, owner, d)
-    rels = relations_for(db, owner, [w.stock_code for w in pool])
+    pc = [w.stock_code for w in pool]
+    rels = relations_for(db, owner, pc, related_in=pc)       # 跟页面上看到的一致：关联股得在观察池里
     resp = responses_on(db, owner, d, [x.id for x in rels])
     target, provisional = next_trading_day(cal, d)
     last = (db.query(RecapLockedVersion.version)
