@@ -52,6 +52,24 @@ const C_LD = '#26C281'
 const L_LD = '跌停家数'
 const zh = (st: string) => LIFECYCLE_ZH[st] ?? st
 
+/**
+ * 震荡组（2026-11-30 用户定）：刚断板、修复中、成功后走弱、修复失败。
+ * 刚断板 / 修复中当天没有成员时，那一点不再按 0 画（0 体现不了那天的赚亏效应），改用震荡组均值——
+ * 昨天处于这四个状态的**全部**票、今天的平均涨幅。四组成员互不重叠，所以就是按 n 加权的各组均值。
+ * 震荡组也一只都没有时才退回 0。替代的点图上画空心圈、悬停写明，不冒充那一组的真实值。
+ */
+const OSC_STATES = ['BROKEN', 'REPAIRING', 'CROSS_WEAKENING', 'CROSS_FAILED']
+const OSC_FALLBACK = new Set(['BROKEN', 'REPAIRING'])
+
+function oscAvg(values: LifecycleSeriesPoint['values']): { avg: number; n: number } | null {
+  let sum = 0, n = 0
+  for (const st of OSC_STATES) {
+    const v = values[st]
+    if (v && v.n > 0 && v.avg != null) { sum += v.avg * v.n; n += v.n }
+  }
+  return n ? { avg: Math.round((sum / n) * 100) / 100, n } : null
+}
+
 interface Row {
   date: string
   [k: string]: string | number | null
@@ -93,14 +111,20 @@ export function LifecycleEffectChart({ series, history, todayEstimate, limitTren
       r[L_MAIN] = avgByDate.get(p.trade_date) ?? null
       // 没有那天的跌停数就是 null（不画柱子），不当 0
       r[L_LD] = ldByDate.get(p.trade_date) ?? null
+      const osc = oscAvg(p.values)
       for (const l of present) {
-        // 当天没有该状态的票 → **图上按 0 画**（产品决定：那一组当天没有贡献
-        // 赚钱效应）。但数据层不撒谎：后端那边"没有该状态"就是没有这个 key，
-        // 这里只是展示层填 0，并且把 n 一起带进 tooltip——n0 就是"当天这组没人"，
-        // 跟"这组有人但平均涨 0%"仍然分得出来
+        // 当天没有该状态的票：刚断板 / 修复中用震荡组均值顶上（见 OSC_STATES），其余照旧按 0 画。
+        // 数据层不撒谎：后端那边"没有该状态"就是没有这个 key，这里只是展示层填值，n 一起带进
+        // tooltip——n0 就是"当天这组没人"，__fb 记着用的是震荡组多少只票的均值
         const v = p.values[l.state]
-        r[zh(l.state)] = v?.avg ?? 0
-        r[`${zh(l.state)}__n`] = v?.n ?? 0
+        const k = zh(l.state)
+        if (!v && OSC_FALLBACK.has(l.state) && osc) {
+          r[k] = osc.avg
+          r[`${k}__fb`] = osc.n
+        } else {
+          r[k] = v?.avg ?? 0
+        }
+        r[`${k}__n`] = v?.n ?? 0
       }
       return r
     })
@@ -146,10 +170,18 @@ export function LifecycleEffectChart({ series, history, todayEstimate, limitTren
                   strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls
                   hide={hidden.has(L_MAIN)} />
             {present.map((l) => (
-              // 空组已经在上面填成 0 了，这里不会再有 null；connectNulls 保留
-              // 只是为了万一后端某天真给出 null 时不画一段假的
+              // 空组已经在上面填好了，这里不会再有 null；connectNulls 保留
+              // 只是为了万一后端某天真给出 null 时不画一段假的。
+              // 用震荡组均值顶上的点画空心圈：一眼看得出那天这组其实没人
               <Line key={l.state} type="monotone" dataKey={zh(l.state)} stroke={l.color}
-                    strokeWidth={1.5} strokeDasharray={l.dash} dot={false}
+                    strokeWidth={1.5} strokeDasharray={l.dash}
+                    dot={(props: { cx?: number; cy?: number; index?: number; payload?: Row }) => {
+                      const fb = props.payload?.[`${zh(l.state)}__fb`]
+                      return fb != null && props.cx != null && props.cy != null
+                        ? <circle key={`fb-${l.state}-${props.index}`} cx={props.cx} cy={props.cy} r={3}
+                                  fill="#0B0F19" stroke={l.color} strokeWidth={1.5} />
+                        : <g key={`nd-${l.state}-${props.index}`} />
+                    }}
                     activeDot={{ r: 3 }} connectNulls={false}
                     hide={hidden.has(zh(l.state))} />
             ))}
@@ -220,6 +252,7 @@ function Tip({ active, label, payload, present }: TipProps) {
       </div>
       {rows.map((p) => {
         const n = row[`${p.dataKey}__n`]
+        const fb = row[`${p.dataKey}__fb`]
         return (
           <div key={p.dataKey} className="flex items-center gap-1.5 whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -231,7 +264,12 @@ function Tip({ active, label, payload, present }: TipProps) {
             </span>
             {/* **n 一起给。** n=1 那天是一只票的涨幅，画成线跟 n=20 一样权威；
                 n0 是"当天这组没人"，图上那个 0 不是"不赚不亏" */}
-            {typeof n === 'number' && (
+            {typeof fb === 'number' ? (
+              <span className="font-mono text-warn/70"
+                    title="这天这组没有成员，用震荡组（刚断板 + 修复中 + 成功后走弱 + 修复失败）全部票的平均涨幅顶上">
+                无成员·震荡均值 n{fb}
+              </span>
+            ) : typeof n === 'number' && (
               <span className={cn('font-mono',
                 n === 0 ? 'text-warn/70' : 'text-text-muted/70')}>
                 {n === 0 ? '无成员' : `n${n}`}

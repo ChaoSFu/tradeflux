@@ -1087,7 +1087,7 @@ export default function Dashboard() {
                   <span className="text-[10px] text-text-muted">
                     每条线 = 昨天处于该状态的票，今天的<span className="text-text-secondary">平均</span>涨幅
                     <span className="text-text-muted/70">
-                      ；当天该组没有成员时按 0 画（悬停显示「无成员」）。
+                      ；刚断板 / 修复中当天没有成员时用震荡组（刚断板 + 修复中 + 成功后走弱 + 修复失败）均值顶上，画空心圈；其余组没有成员按 0 画（悬停都会写明）。
                       未收盘时末点是<span className="text-warn">盘中估算</span>，不写库
                     </span>
                   </span>
