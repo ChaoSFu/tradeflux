@@ -32,12 +32,16 @@ def _log(log_path: str, tag: str, msg: str) -> None:
 
 
 def _do_update(log_path: str, today: date) -> dict:
-    """执行一次完整的更新流程（数据更新 + 板块行情同步）。返回 daily_update 的汇总 dict。"""
+    """
+    执行一次完整的更新流程。返回 daily_update 的汇总 dict。
+
+    板块列表只在日更子进程末尾拉一次（2026-11-29）：原来子进程拉完，这里接着在网站进程里再跑一遍
+    板块行情同步（meta_only），一趟日更拉两次、一天四次；11-25 起 15:30 那两次每天都拿不到。
+    """
     backend_dir = os.path.dirname(os.path.dirname(__file__))
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
 
-    from scripts.sync_boards import run_sync_boards    # type: ignore
     from app.routers.admin import record_job_duration  # type: ignore
     from app.services.daily_update_runner import run_daily_update_subprocess  # type: ignore
 
@@ -49,12 +53,7 @@ def _do_update(log_path: str, today: date) -> dict:
         today, on_line=lambda ln: _log(log_path, "SCHED", ln)) or {}
     t1 = datetime.now().isoformat(timespec="seconds")
     record_job_duration("daily_update", t0, t1)
-    _log(log_path, "SCHED", "✅ 每日数据更新完成，开始板块行情同步...")
-
-    run_sync_boards(meta_only=True)
-    t2 = datetime.now().isoformat(timespec="seconds")
-    record_job_duration("board_meta", t1, t2)
-    _log(log_path, "SCHED", "✅ 板块行情同步完成")
+    _log(log_path, "SCHED", "✅ 每日数据更新完成（含板块行情同步）")
 
     # 数据体检：日更和板块同步刚跑完，趁热查一遍各表的缺口（只读、子进程）。只能当天
     # 补的数据（监管快照、成交额前列……）过了今天就补不回来，所以要紧跟在日更后面查。
