@@ -53,6 +53,9 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'pct_change_20d', dir: -1 })
   const [busy, setBusy] = useState<string | null>(null)
+  // 候选列表默认收起（2026-11-30 用户提：只在盘后复盘挑新观察股时用，频次不高）。上面两块汇总
+  //（召回来源、今日人气核心事件）收起时也照常显示；点事件标签会自动展开、按那类事件筛
+  const [open, setOpen] = useState(false)
 
   const items = cores.data?.items ?? []
   const counts = useMemo(() => Object.fromEntries(VIEWS.map(([v]) => [v, items.filter((i) => i.views.includes(v)).length])), [items])
@@ -107,7 +110,7 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
         <div className="flex flex-wrap items-center gap-1">
           <button onClick={() => setEvType(null)} className={cn('px-1.5 py-0.5 rounded text-[11px]', !evType ? 'bg-accent/15 text-accent' : 'text-text-muted')}>全部</button>
           {Object.entries(evCounts).map(([t, n]) => (
-            <button key={t} onClick={() => { setEvType(evType === t ? null : t); setView('all') }}
+            <button key={t} onClick={() => { setEvType(evType === t ? null : t); setView('all'); setOpen(true) }}
                     className={cn('rounded', evType === t && 'ring-1 ring-accent')}>
               <EventBadge t={t} /> <span className={cn('text-[11px] text-text-muted', NUM)}>{n}</span>
             </button>
@@ -116,6 +119,20 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
         </div>
       </Facts>
 
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <button onClick={() => setOpen((o) => !o)}
+                className="text-xs font-medium text-text-primary hover:text-accent text-left">
+          <span className="inline-block w-3 text-text-muted">{open ? '▾' : '▸'}</span>候选列表（{counts.all} 只）
+        </button>
+        <span className="text-[11px] text-text-muted">
+          {VIEWS.filter(([v]) => v !== 'all').map(([v, l]) => `${l} ${counts[v]}`).join(' · ')}
+        </span>
+        <button onClick={() => setOpen((o) => !o)} className="text-[11px] text-accent hover:underline shrink-0">
+          {open ? '收起' : '展开'}
+        </button>
+      </div>
+
+      {open && <>
       <div className="flex flex-wrap items-center gap-2">
         <div className="inline-flex rounded border border-bg-border overflow-hidden">
           {VIEWS.map(([v, l]) => (
@@ -211,6 +228,7 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
       <div className="text-[11px] text-text-muted">
         观察视角不互斥，也不是收益等级。「当前状态」和「辨识度依据」分开：60 日涨幅第一但已经走弱的票照样在「历史人气」里。用户加进观察池的票永远在「我的重点」，不受榜单淘汰。
       </div>
+      </>}
     </>
   )
 }
