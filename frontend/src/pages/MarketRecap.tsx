@@ -297,7 +297,8 @@ export default function MarketRecap() {
             <CorePoolPanel date={date} onResearch={research} onPoolChanged={refreshDay} />
           </Section>
           <Section id="core" step="③" title="主线板块与我的观察池">
-            <CorePanel ctx={c} draft={draft} set={set} pool={d.watch_pool} date={date} readOnly={false} onPoolChanged={refreshDay} />
+            <CorePanel ctx={c} draft={draft} set={set} pool={d.watch_pool} date={date} readOnly={false} onPoolChanged={refreshDay}
+                       onResearch={research} />
           </Section>
           <Section id="relations" step="④" title="高标关联研究" right={<span className="text-[11px] text-text-muted">关联、响应即时保存（不随草稿）</span>}>
             <RelationPanel pool={d.watch_pool} date={date} readOnly={false} selected={leaderSel} onSelect={setLeaderSel}

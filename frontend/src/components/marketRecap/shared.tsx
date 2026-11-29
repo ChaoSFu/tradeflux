@@ -92,37 +92,18 @@ export function Manual({ title, hint, children }: { title: string; hint?: string
   )
 }
 
-/**
- * 只读数据块。给了 onToggle 就是可折叠的（2026-11-30：板块关联一只票挂二十个板块时太长，默认收起）：
- * 收起时 children 不渲染——里面的查询也就不发，点开才取。
- */
-export function Facts({ title, meta, children, open = true, onToggle }: {
-  title: string
-  meta?: ModuleMeta
-  children: ReactNode
-  open?: boolean
-  onToggle?: () => void
-}) {
+export function Facts({ title, meta, children }: { title: string; meta?: ModuleMeta; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center gap-2">
         <span className="text-[10px] px-1 rounded bg-bg-elevated text-text-muted">数据</span>
-        {onToggle ? (
-          <button onClick={onToggle} className="text-xs font-medium text-text-secondary hover:text-text-primary text-left">
-            <span className="inline-block w-3 text-text-muted">{open ? '▾' : '▸'}</span>{title}
-          </button>
-        ) : <span className="text-xs font-medium text-text-secondary">{title}</span>}
-        {onToggle && (
-          <button onClick={onToggle} className="text-[11px] text-accent hover:underline shrink-0">
-            {open ? '收起' : '展开'}
-          </button>
-        )}
+        <span className="text-xs font-medium text-text-secondary">{title}</span>
         <MetaBadge meta={meta} />
         {meta?.note && meta.status !== 'ok' && (
           <span className="text-[11px] text-text-muted truncate max-w-[40rem]" title={meta.note}>{meta.note}</span>
         )}
       </div>
-      {open && children}
+      {children}
     </div>
   )
 }

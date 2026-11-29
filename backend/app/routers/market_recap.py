@@ -313,19 +313,30 @@ def get_recap(trade_date: date, db: Session = Depends(get_db), user: str = Depen
     # 关联是双向的：补上功能上线前只记了一个方向的（幂等；删掉 / 否掉的反向不加回）
     store.mirror_relations(db, user)
     pool = store.watch_pool(db, user, trade_date)
-    facts = ctx_svc.stock_facts(db, [w.stock_code for w in pool], trade_date)
     rels = store.relations_for(db, user, [w.stock_code for w in pool])
     # 按股票去重：同一只关联股挂了几个属性（比如同属五个关注板块）也只算一只，跟人气核心池的「关联股」同一口径
     rel_codes: dict = {}
     for r in rels:
         rel_codes.setdefault(r.leader_code, set()).add(r.related_code)
+    # 观察股和它们的关联股一次取事实（2026-11-30 观察池列表要「关联股平均涨幅」）：当天按需问 prompt 的
+    # 那一步合成一批，取过的存库，再开页面不再问
+    facts = ctx_svc.stock_facts(db, list(dict.fromkeys(
+        [w.stock_code for w in pool] + sorted({c for cs in rel_codes.values() for c in cs}))), trade_date)
+
+    def _related_avg(code: str):
+        """关联股（按股票去重）当天涨跌幅的简单平均；没有涨跌幅的不算。返回 (均值, 算进去的只数)。"""
+        ps = [facts[c]["pct"] for c in rel_codes.get(code, ())
+              if (facts.get(c) or {}).get("pct") is not None]
+        return (round(sum(ps) / len(ps), 2), len(ps)) if ps else (None, 0)
     i = cal.index(trade_date) if trade_date in set(cal) else None
     prev = cal[i - 1] if i else None
     return {
         **store.get_recap(db, user, trade_date),
         "watch_pool": [{"code": w.stock_code, "name": w.stock_name or (facts.get(w.stock_code) or {}).get("name"),
                         "deep": w.deep, "note": w.note, "added_date": w.added_date,
-                        "relations": len(rel_codes.get(w.stock_code, ())), "facts": facts.get(w.stock_code)}
+                        "relations": len(rel_codes.get(w.stock_code, ())), "facts": facts.get(w.stock_code),
+                        "related_avg_pct": _related_avg(w.stock_code)[0],
+                        "related_with_pct": _related_avg(w.stock_code)[1]}
                        for w in pool],
         "summary": store.summary(db, user, trade_date),
         "locked_versions": [{k: v[k] for k in ("version", "locked_at", "pre_open", "target_trade_date",
