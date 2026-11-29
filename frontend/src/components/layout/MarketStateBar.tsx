@@ -336,10 +336,13 @@ export function MarketStateBar() {
   return (
     <>
     <div className="card px-4 py-2.5 border-l-4 mb-4" style={{ borderLeftColor: regimeBorder }}>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+      {/* 首行一行放下（2026-11-30 用户提：窄一点的屏幕上「大成交额赚钱效应」被挤到第二行）：格间距 24→12px、
+          两个涨跌停框收内边距、免责声明缩成「仅供参考」（全文在悬停提示里） */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {/* 行情强弱标注（显眼位）：涨/跌停数 vs 30日均值 */}
+        {/* 强势、弱势同时亮时上下叠放（2026-11-30），省出一个标签的宽度让首行放得下 */}
         {(strongLv > 0 || weakLv > 0) && (
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-col items-stretch gap-1 text-center">
             {strongLv > 0 && (
               <span
                 title={`今日涨停 ${limitUpCount} 只，为30日均值(${avgUp30!.toFixed(1)})的 ${upRatio!.toFixed(2)} 倍`}
@@ -369,7 +372,7 @@ export function MarketStateBar() {
             事实，原来跟其他格一样是一行小字，看不出方向；涨停 · 极端做多紧挨着——多空两端
             的极端读数并排，才看得出今天是哪一边在主导。框的边随跌停档位加深 */}
         {(limitDownCount != null || limitUpCount != null) && (
-          <div className={cn('shrink-0 rounded-md border px-2.5 py-1 flex items-stretch gap-3',
+          <div className={cn('shrink-0 rounded-md border px-2 py-1 flex items-stretch gap-2.5',
                              DOWN_LEVEL[downLevel ?? 'normal'].box)}>
           {limitDownCount != null && (
             <div title={downTip}>
@@ -437,7 +440,7 @@ export function MarketStateBar() {
             倍数和档位、比前一个交易日的增减、近 12 日柱状；涨停并排在同一个框里。
             框的边随跌停档位加深 */}
         {pool && (
-          <div className={cn('shrink-0 rounded-md border px-2.5 py-1 flex items-stretch gap-3',
+          <div className={cn('shrink-0 rounded-md border px-2 py-1 flex items-stretch gap-2.5',
                              POOL_DOWN_LEVEL[poolDownLevel ?? 'normal'].box)}>
             <div title={poolDownTip}>
               <p className="text-[10px] text-text-secondary leading-none mb-1">强势股跌停 · 高标退潮</p>
@@ -516,7 +519,15 @@ export function MarketStateBar() {
             这批固定名单，避免"今天涨的都在池子里、今天跌的都被剔除"这种当天重新
             选样导致的幸存者偏差。不能只显示两个好看的分数——breadth_source降级成
             tracked_pool时必须显眼标出来，不能悄悄用近似值冒充全市场结果。 */}
-        <Cell label="短线赚亏效应">
+        {/* 日期和口径只在不寻常时露出来（2026-11-30 用户问「2026-11-27 · NORMAL 有意义吗」）：
+            · 日期是这组赚/亏评价的那一天。跟顶栏其他格（强势股池表现那份快照）是同一天时不显示；
+              不是同一天才标出来——比如周一盘中，这里还是上周五的
+            · NORMAL = 全市场口径、没降级，平常就是它，不显示；降级成跟踪池近似才显示
+            全部信息都在悬停提示里 */}
+        <Cell label="短线赚亏效应"
+              title={effect ? `评价的是 ${effect.trade_date}（T-1 冻结名单、当天表现）；`
+                + (effect.breadth_source === 'tracked_pool' ? '全市场数据缺失，用跟踪池近似（LOW）' : '全市场口径')
+                : undefined}>
           {effect ? (
             <>
               <span className="font-mono text-base font-bold">
@@ -524,12 +535,12 @@ export function MarketStateBar() {
                 {' / '}
                 <span className="text-down">亏{effect.loss_strength.toFixed(0)}</span>
               </span>
-              <span className={cn(
-                'text-[10px] font-mono',
-                effect.breadth_source === 'tracked_pool' ? 'text-warn' : 'text-text-muted',
-              )}>
-                {effect.trade_date} · {effect.breadth_source === 'tracked_pool' ? 'LOW·跟踪池近似' : 'NORMAL'}
-              </span>
+              {pe?.has_data && effect.trade_date !== pe.date && (
+                <span className="text-[10px] font-mono text-warn">{effect.trade_date.slice(5)}</span>
+              )}
+              {effect.breadth_source === 'tracked_pool' && (
+                <span className="text-[10px] font-mono text-warn">跟踪池近似</span>
+              )}
             </>
           ) : <span className="text-text-muted text-xs">—</span>}
         </Cell>
@@ -574,7 +585,8 @@ export function MarketStateBar() {
           </Cell>
         )}
 
-        <div className="ml-auto text-[10px] text-text-muted/70 self-center">⚠️ 仅供辅助分析，不构成投资建议</div>
+        <div className="ml-auto shrink-0 text-[10px] text-text-muted/70 self-center"
+             title="仅供辅助分析，不构成投资建议">⚠️ 仅供参考</div>
       </div>
 
       {/* 进攻板块：5日 / 10日 / 20日强 + 持续板块（5/10/20 日强归并出现≥2次） */}
