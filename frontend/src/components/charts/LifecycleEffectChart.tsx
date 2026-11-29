@@ -46,7 +46,7 @@ const L_MAIN = '强势股均涨幅'
 /**
  * 叠加跌停家数（2026-11-17 用户要的）：跟涨跌停分析页「历史走势」、顶栏「跌停 · 极端做空」
  * 同一份数（本系统判定、非 ST）。画成柱子、走右轴——单位是「只」，跟左边的涨幅 % 不能共用
- * 一根轴。默认收起，点图例才叠上。
+ * 一根轴。2026-11-30 起默认显示（用户要的），点图例可以收起。
  */
 const C_LD = '#26C281'
 const L_LD = '跌停家数'
@@ -83,9 +83,9 @@ export function LifecycleEffectChart({ series, history, todayEstimate, limitTren
   /** 每日涨跌停家数（/stocks/limit-moves/trend），只用跌停数做叠加 */
   limitTrend?: LimitMoveTrendPoint[]
 }) {
-  // 默认收起 DEFAULT_ON 之外的线，基线、跌停家数也收起。用 zh(state) 作 key，跟图例/dataKey 一致
+  // 默认收起 DEFAULT_ON 之外的线，基线也收起；跌停家数默认显示。用 zh(state) 作 key，跟图例/dataKey 一致
   const [hidden, setHidden] = useState<Set<string>>(
-    () => new Set([L_MAIN, L_LD, ...LINES.filter((l) => !DEFAULT_ON.has(l.state)).map((l) => zh(l.state))]))
+    () => new Set([L_MAIN, ...LINES.filter((l) => !DEFAULT_ON.has(l.state)).map((l) => zh(l.state))]))
   const toggle = useCallback((k: string) => setHidden((p) => {
     const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n
   }), [])
