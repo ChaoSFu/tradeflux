@@ -70,11 +70,15 @@ export function WatchPoolTable({ pool, date, readOnly, busy, onToggleDeep, onRem
       <table className="w-full text-xs [&_td]:whitespace-nowrap">
         <thead className="sticky top-0 bg-bg-card z-10">
           <tr className="text-text-muted border-b border-bg-border">
+            {/* 列顺序（2026-11-30 用户定）：股票、今日、关联股、关联股均涨、涨停次日均，后面照原来的顺序 */}
             <th className="px-2 py-1 text-left font-medium">股票</th>
+            {th('pct', '今日')}
+            {th('relations', '关联股', '关联股只数（按股票去重）。默认按它从多到少排')}
+            {th('rel_avg', '关联股均涨', '关联股（按股票去重）当天涨跌幅的简单平均；没有当天涨跌幅的不算，悬停看算了几只')}
+            {th('premium', '涨停次日均', '有记录的涨停，次一交易日收盘涨跌幅的平均值（带样本数）。样本少时只有描述意义')}
             <th className="px-2 py-1 text-left font-medium" title="凭什么进人气核心池；不在当天的池子里就只有「我的观察」">辨识度依据</th>
             <th className="px-2 py-1 text-left font-medium" title="生命周期（当前结构）">当前状态</th>
             <th className="px-2 py-1 text-left font-medium">今日事件</th>
-            {th('pct', '今日')}
             {th('pct_5d', '5D')}
             {th('pct_20d', '20D')}
             {th('pct_60d', '60D')}
@@ -84,9 +88,6 @@ export function WatchPoolTable({ pool, date, readOnly, busy, onToggleDeep, onRem
             {th('board', '连板')}
             {th('high', '60日高板')}
             {th('amount', '成交额')}
-            {th('premium', '涨停次日均', '有记录的涨停，次一交易日收盘涨跌幅的平均值（带样本数）。样本少时只有描述意义')}
-            {th('relations', '关联股', '关联股只数（按股票去重）。默认按它从多到少排')}
-            {th('rel_avg', '关联股均涨', '关联股（按股票去重）当天涨跌幅的简单平均；没有当天涨跌幅的不算，悬停看算了几只')}
             {th('added', '加入', '加入观察的日期')}
             <th className="px-2 py-1" />
           </tr>
@@ -107,6 +108,15 @@ export function WatchPoolTable({ pool, date, readOnly, busy, onToggleDeep, onRem
                   </div>
                   {c && <div className="text-[10px] text-text-muted pl-[18px]">{c.board}{c.is_st ? ' · ST' : ''}{c.sector ? ` · ${c.sector}` : ''}</div>}
                 </td>
+                <td className={cn('px-2 py-1 text-right', NUM, pctCls(val({ w, c }, 'pct')))}>{fmtPct(val({ w, c }, 'pct'))}</td>
+                <td className={cn('px-2 py-1 text-right', NUM, w.relations ? 'text-text-primary' : 'text-text-muted')}>{w.relations}</td>
+                <td className={cn('px-2 py-1 text-right', NUM, pctCls(w.related_avg_pct))}
+                    title={w.relations ? `${w.relations} 只关联股里 ${w.related_with_pct ?? 0} 只有当天涨跌幅` : undefined}>
+                  {fmtPct(w.related_avg_pct)}
+                </td>
+                <td className={cn('px-2 py-1 text-right', NUM, pctCls(c?.limit_up_next_avg_pct))}>
+                  {c?.limit_up_next_avg_pct == null ? '—' : <>{fmtPct(c.limit_up_next_avg_pct)}<span className="text-[10px] text-text-muted ml-0.5">{c.limit_up_next_samples}次</span></>}
+                </td>
                 <td className="px-2 py-1 whitespace-normal max-w-[16rem]">
                   <div className="flex flex-wrap gap-0.5">
                     {(c?.selection_sources ?? []).map((s, k) => (
@@ -117,7 +127,7 @@ export function WatchPoolTable({ pool, date, readOnly, busy, onToggleDeep, onRem
                 </td>
                 <td className="px-2 py-1 text-text-secondary">{c?.lifecycle_state ? LIFECYCLE_ZH[c.lifecycle_state] ?? c.lifecycle_state : <span className="text-text-muted">—</span>}</td>
                 <td className="px-2 py-1"><div className="flex flex-wrap gap-0.5">{(c?.events ?? []).map((t) => <EventBadge key={t} t={t} />)}</div></td>
-                {(['pct', 'pct_5d', 'pct_20d', 'pct_60d'] as const).map((k) => {
+                {(['pct_5d', 'pct_20d', 'pct_60d'] as const).map((k) => {
                   const v = val({ w, c }, k)
                   return <td key={k} className={cn('px-2 py-1 text-right', NUM, pctCls(v))}>{fmtPct(v)}</td>
                 })}
@@ -128,14 +138,6 @@ export function WatchPoolTable({ pool, date, readOnly, busy, onToggleDeep, onRem
                 <td className={cn('px-2 py-1 text-right', NUM)}>{val({ w, c }, 'high') ?? '—'}</td>
                 <td className={cn('px-2 py-1 text-right text-text-secondary', NUM)}>
                   {val({ w, c }, 'amount') != null ? `${(val({ w, c }, 'amount') as number).toFixed(1)}亿` : '—'}
-                </td>
-                <td className={cn('px-2 py-1 text-right', NUM, pctCls(c?.limit_up_next_avg_pct))}>
-                  {c?.limit_up_next_avg_pct == null ? '—' : <>{fmtPct(c.limit_up_next_avg_pct)}<span className="text-[10px] text-text-muted ml-0.5">{c.limit_up_next_samples}次</span></>}
-                </td>
-                <td className={cn('px-2 py-1 text-right', NUM, w.relations ? 'text-text-primary' : 'text-text-muted')}>{w.relations}</td>
-                <td className={cn('px-2 py-1 text-right', NUM, pctCls(w.related_avg_pct))}
-                    title={w.relations ? `${w.relations} 只关联股里 ${w.related_with_pct ?? 0} 只有当天涨跌幅` : undefined}>
-                  {fmtPct(w.related_avg_pct)}
                 </td>
                 <td className={cn('px-2 py-1 text-right text-text-muted', NUM)}>{w.added_date.slice(5)}</td>
                 <td className="px-2 py-1 text-right">

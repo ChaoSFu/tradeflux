@@ -201,11 +201,6 @@ export interface DailyReview {
   updated_at: string | null
 }
 
-export interface DailyReviewListResponse {
-  items: DailyReview[]
-  total: number
-}
-
 // ─── Market State ────────────────────────────────────────────────────────────
 
 export interface DragonLeader {
@@ -262,54 +257,6 @@ export interface LimitMoveTrendPoint {
   top_up_sector_count: number | null
   top_down_sector: string | null
   top_down_sector_count: number | null
-}
-
-export interface SectorLimitTrendPoint {
-  date: string
-  limit_up_count: number
-  limit_down_count: number
-}
-
-export interface SectorLimitTrendOption {
-  name: string
-  limit_up_total: number
-  limit_down_total: number
-}
-
-// ─── 交易复盘日志 ─────────────────────────────────────────────────────────────
-
-export type TradeAction = '买入' | '卖出'  // 加仓/减仓/清仓由系统按持仓状态推导
-export type EmotionTag = '计划内' | '抄底做T' | '逆势加仓' | '回本补救' | '追高' | '其他'
-export type ExitReason = '止损' | '恐慌' | '反弹跑' | '目标达成' | '其他'
-
-export interface TradeJournalEntry {
-  id: number
-  stock_code: string
-  stock_name: string | null
-  action: TradeAction
-  trade_time: string
-  price: number
-  position_pct: number | null
-  reason: string | null
-  planned_stop: number | null
-  target: number | null
-  emotion_tag: EmotionTag | null
-  note: string | null
-  exit_reason: ExitReason | null
-  realized_pnl: number | null
-  pnl_pct: number | null
-  mkt_temperature: number | null
-  mkt_phase: string | null
-  mkt_suggested_position: number | null
-  created_at: string | null
-}
-
-export interface TradeJournalList {
-  items: TradeJournalEntry[]
-  total: number
-  realized_pnl_sum: number
-  win_count: number
-  loss_count: number
 }
 
 // ─── 大盘趋势分析 ─────────────────────────────────────────────────────────────
@@ -510,15 +457,6 @@ export interface MarketEffectDailyResponse {
   evidence: EvidenceItem[]
   summary: string
   formula_version: string
-}
-
-export interface MarketEffectHistoryPoint {
-  trade_date: string
-  profit_strength: number
-  loss_strength: number
-  quadrant: string
-  lifecycle_state: string
-  breadth_source: 'full_market' | 'tracked_pool'
 }
 
 export interface CohortMember {
@@ -904,18 +842,6 @@ export interface LimitUpRadarResponse {
   summary: LimitUpRadarSummary
   sectors: LimitUpRadarSector[]
   warnings: string[]
-}
-
-export interface LimitUpRadarRefreshResponse {
-  ok: boolean
-  running: boolean          // 后台是否还在跑；页面轮询到 false 才刷新数据
-  step: string | null       // 当前步骤，显示在按钮上
-  trade_date: string | null
-  limit_up_written: number
-  broken_written: number
-  refreshed_at: string | null
-  error: string | null
-  last_success_at: string | null
 }
 
 // ── 冻结群体逐日曲线（涨跌停分析页）──────────────────────────────────────────

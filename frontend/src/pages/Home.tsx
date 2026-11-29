@@ -14,15 +14,15 @@ import {
 
 const FEATURES = [
   { to: '/market-trend', icon: LineChart, name: '大盘趋势', color: '#5EA6FF', desc: '指数均线趋势 + 市场资金盘面' },
-  { to: '/limit-moves', icon: Flame, name: '涨跌停概览', color: '#FF4560', desc: '每日涨跌停全景与集中板块' },
+  { to: '/limit-moves-analysis', icon: Flame, name: '涨跌停分析', color: '#FF4560', desc: '涨跌停全景、连板梯队、涨停板块雷达、市场效应' },
   { to: '/strong', icon: LayoutDashboard, name: '强势股概览', color: '#FFD700', desc: '强势股分组与多维评分' },
   { to: '/stocks', icon: TrendingUp, name: '活跃股池', color: '#5EA6FF', desc: '活跃候选股筛选与排序' },
   { to: '/watchlist', icon: ShieldAlert, name: '重点监控', color: '#F59E0B', desc: '严重异动名单与监管预警' },
   { to: '/sector-trend', icon: Activity, name: '板块趋势', color: '#00E5A0', desc: '主升板块雷达：趋势、相对强度、涨停生态、风险四道闸' },
   { to: '/sector-emotion', icon: Activity, name: '情绪板块', color: '#B47CFF', desc: '板块资金情绪分布与迁移' },
   { to: '/signals', icon: Zap, name: '弱转强信号', color: '#FFB020', desc: '三类弱转强形态自动检测' },
-  { to: '/review', icon: BookOpen, name: '日复盘', color: '#4E9CF5', desc: '每日点评与复盘记录' },
-  { to: '/trade-journal', icon: NotebookPen, name: '交易复盘', color: '#B47CFF', desc: '记录操作，发现你反复犯的错' },
+  { to: '/market-recap', icon: BookOpen, name: '每日复盘', color: '#4E9CF5', desc: '盘后研究、次日预案、盘中跟踪、结果验证' },
+  { to: '/pre-trade-check', icon: NotebookPen, name: '买入检查', color: '#B47CFF', desc: '下单前对账你自己定的纪律' },
 ]
 
 // ─── 分区标题（渐变短杠 + 标题）──────────────────────────────────────────────
@@ -200,7 +200,7 @@ export default function Home() {
           <AbilityCard icon={Telescope} color="#5EA6FF" name="读市场" maps="→ 帮你顺势 · 判攻守"
             desc="大盘趋势(均线体系)、板块轮动退潮、涨跌停与一字板、情绪温度与建议仓位——给你一个不带情绪的市场坐标。" />
           <AbilityCard icon={ScanFace} color="#B47CFF" name="照自己" maps="→ 帮你守纪律"
-            desc="交易复盘记录每一笔操作,检测引擎识别逆势加仓、向下摊平、报复性交易、满仓越线——把你的偏离量化出来。" />
+            desc="买入检查在下单前对账你自己定的纪律,每日复盘记下判断与预案、次日验证——把你的偏离量化出来。" />
           <AbilityCard icon={Bot} color="#FFB020" name="AI 教练" maps="→ 帮你缩小知行差 · 进化"
             desc="叙事化归因、事前良知反问、环境高危预警、按成熟度因材施教——用你自己的数据,做不带情绪的教练。" />
         </div>
