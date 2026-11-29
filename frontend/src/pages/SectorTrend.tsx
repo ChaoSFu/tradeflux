@@ -351,12 +351,12 @@ function Detail({ item }: { item: SectorTrendItem }) {
 
 // ─── 雷达表 ───────────────────────────────────────────────────────────────────
 
-type SortKey = 'default' | 'r5' | 'rs10' | 'dev20' | 'lu_3d' | 'ld_3d'
+type SortKey = 'default' | 'pct' | 'r5' | 'rs10' | 'dev20' | 'lu_3d' | 'ld_3d'
 const SORT_VALUE: Record<Exclude<SortKey, 'default'>, (s: SectorTrendItem) => number | null> = {
-  r5: (s) => s.facts.r5, rs10: (s) => s.facts.rs10, dev20: (s) => s.facts.dev20,
+  pct: (s) => s.facts.pct, r5: (s) => s.facts.r5, rs10: (s) => s.facts.rs10, dev20: (s) => s.facts.dev20,
   lu_3d: (s) => s.facts.lu_3d, ld_3d: (s) => s.facts.ld_3d,
 }
-const COLS = 10
+const COLS = 11
 
 function RadarTable({ rows, ecoDates, hot, extreme }: {
   rows: SectorTrendItem[]; ecoDates?: string[]; hot: number; extreme: number
@@ -369,8 +369,8 @@ function RadarTable({ rows, ecoDates, hot, extreme }: {
     return [...rows].sort((a, b) => (val(b) ?? -Infinity) - (val(a) ?? -Infinity))
   }, [rows, sort])
 
-  const th = (label: string, key?: SortKey, right = true) => (
-    <th onClick={key ? () => setSort(sort === key ? 'default' : key) : undefined}
+  const th = (label: string, key?: SortKey, right = true, title?: string) => (
+    <th onClick={key ? () => setSort(sort === key ? 'default' : key) : undefined} title={title}
         className={cn('px-3 py-2 text-xs font-medium whitespace-nowrap select-none',
                       right ? 'text-right' : 'text-left',
                       key && 'cursor-pointer hover:text-text-secondary',
@@ -387,6 +387,8 @@ function RadarTable({ rows, ecoDates, hot, extreme }: {
             {th('板块', undefined, false)}
             {th('状态 · 近5天', undefined, false)}
             {th('四道闸', undefined, false)}
+            {/* 当日涨幅（2026-11-30 用户提）：状态基准日那根，跟 5日、RS 同一天的收盘 */}
+            {th('当日', 'pct', true, '状态基准日收盘的板块涨跌幅（跟 5 日、RS 同一天）')}
             {th('5日', 'r5')}
             {th('RS10 / RS20', 'rs10')}
             {th('偏离MA20', 'dev20')}
@@ -417,6 +419,7 @@ function RadarTable({ rows, ecoDates, hot, extreme }: {
                     <span className="inline-flex items-center gap-2"><StateBadge state={s.state} /><Trail trail={s.trail} /></span>
                   </td>
                   <td className="px-3 py-2"><GatePills gates={s.gates} /></td>
+                  <td className={cn('px-3 py-2 text-right font-mono text-xs', dirCls(f.pct))}>{fmtPct(f.pct)}</td>
                   <td className={cn('px-3 py-2 text-right font-mono text-xs', dirCls(f.r5))}>{fmtPct(f.r5)}</td>
                   <td className="px-3 py-2 text-right font-mono text-xs whitespace-nowrap">
                     <span className={dirCls(f.rs10)}>{fmt(f.rs10, 2)}</span>
