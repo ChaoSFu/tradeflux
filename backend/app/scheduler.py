@@ -280,11 +280,16 @@ def _run_weekly_full_board_sync() -> None:
             return
 
         _log(log_path, "SCHED", "板块全量同步（周度兜底）开始...")
-        from scripts.sync_boards import run_sync_boards  # type: ignore
         from app.routers.admin import record_job_duration  # type: ignore
+        from app.services.daily_update_runner import run_script_subprocess  # type: ignore
         t0 = datetime.now().isoformat(timespec="seconds")
-        run_sync_boards(meta_only=False)
+        # 子进程跑、逐行进日志（2026-11-30）：原来在网站进程里跑，输出只进 journal，日志文件里只有开始 / 结束两行
+        code = run_script_subprocess(["-m", "scripts.sync_boards"],
+                                     on_line=lambda ln: _log(log_path, "BOARDS", ln))
         t1 = datetime.now().isoformat(timespec="seconds")
+        if code != 0:
+            _log(log_path, "SCHED", f"❌ 板块全量同步失败（退出码 {code}）")
+            return
         record_job_duration("board_full", t0, t1)
         _log(log_path, "SCHED", "✅ 板块全量同步（周度兜底）完成")
     except Exception as exc:

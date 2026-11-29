@@ -434,8 +434,8 @@ def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False
                     ok_count += 1
                 else:
                     skip_count += 1
-                if i % 100 == 0:
-                    print(f"    进度: {i}/{len(futures)}")
+                if i % 100 == 0 and not stop.is_set():
+                    print(f"    进度: {i}/{len(futures)}", flush=True)
 
     db.commit()
     elapsed = time.time() - t0
@@ -567,13 +567,18 @@ def sync_stock_sector_relations(db, max_workers: int = 10, only_new: bool = Fals
                 executor.submit(fetch_stock_bk_codes, s.code, shared_client): s
                 for s in stocks
             }
-            for future in as_completed(futures):
+            for i, future in enumerate(as_completed(futures), 1):
                 stock = futures[future]
                 try:
                     bk_codes = future.result()
                     fetch_results.append((stock, bk_codes))
                 except Exception:
                     failed += 1
+                # 进度（2026-11-30）：这一步常要几分钟，页面上一直没输出就看不出卡在哪
+                if i % 50 == 0 or i == len(futures):
+                    empty = sum(1 for _, c in fetch_results if not c)
+                    print(f"    F10 进度: {i}/{len(futures)}，拉空 {empty}，失败 {failed}，"
+                          f"已用 {time.time() - t0:.0f}s", flush=True)
 
     elapsed = time.time() - t0
     got = sum(1 for _, codes in fetch_results if codes)

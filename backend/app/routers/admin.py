@@ -294,55 +294,38 @@ def _capture_update(target_date: date, skip_boards: bool, source: str = "manual"
 
 
 def _capture_sync_boards(meta_only: bool = False) -> None:
-    """Run sync_boards in a thread; capture print output into _boards_job."""
-    import io
-    import contextlib
+    """
+    子进程跑板块同步，**逐行**把输出推到 _boards_job（2026-11-30 改）。
+
+    原来在网站进程里 redirect_stdout 到一个缓冲区、跑完才一次性倒出来：全量同步要好几分钟，页面上一直是
+    「等待输出…」，看不出卡在哪；而且那几分钟里网站进程别的 print 也被吞进这个缓冲区。改成跟日更一样
+    的子进程 + 行回调。日志文件由脚本自己写（scripts/sync_boards.py 命令行入口，logs/sync_boards_日期.log）。
+    """
+    from ..services.daily_update_runner import run_script_subprocess
 
     log: list[str] = []
 
-    def _flush(text: str) -> None:
-        for line in text.splitlines():
-            if line.strip():
-                log.append(line)
+    def _on_line(line: str) -> None:
+        log.append(line)
         with _boards_lock:
             _boards_job["log_lines"] = log[-_MAX_LOG:]
 
-    def _write_log_file(text: str) -> None:
-        """把捕获到的输出同步写入日志文件。"""
-        import os
-        backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        log_dir = os.path.join(backend_dir, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, f"sync_boards_{date.today().isoformat()}.log")
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(text)
-
-    buf = io.StringIO()
     try:
-        backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        if backend_dir not in sys.path:
-            sys.path.insert(0, backend_dir)
-
-        with contextlib.redirect_stdout(buf):
-            from scripts.sync_boards import run_sync_boards  # type: ignore
-            run_sync_boards(meta_only=meta_only)
-
-        output = buf.getvalue()
-        _flush(output)
-        _write_log_file(output)
+        code = run_script_subprocess(["-m", "scripts.sync_boards", *(["--meta-only"] if meta_only else [])],
+                                     on_line=_on_line)
         finished = datetime.now().isoformat(timespec="seconds")
         with _boards_lock:
-            _boards_job["status"] = "done"
+            if code == 0:
+                _boards_job["status"] = "done"
+                _boards_job["message"] = "板块元数据更新完成" if meta_only else "板块全量同步完成"
+            else:
+                _boards_job["status"] = "error"
+                _boards_job["message"] = f"板块同步失败（退出码 {code}），详见日志"
             _boards_job["finished_at"] = finished
-            _boards_job["message"] = "板块元数据更新完成" if meta_only else "板块全量同步完成"
             started = _boards_job.get("started_at")
-        if started:
+        if code == 0 and started:
             record_job_duration("board_meta" if meta_only else "board_full", started, finished)
-
     except Exception as exc:  # noqa: BLE001
-        output = buf.getvalue()
-        _flush(output)
-        _write_log_file(output)
         with _boards_lock:
             _boards_job["status"] = "error"
             _boards_job["finished_at"] = datetime.now().isoformat(timespec="seconds")
