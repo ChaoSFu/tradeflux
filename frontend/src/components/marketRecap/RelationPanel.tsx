@@ -377,7 +377,7 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
           <div className="flex items-center gap-2 pt-1">
             <span className="text-[10px] px-1 rounded bg-purple-400/15 text-purple-300">人工</span>
             <span className="text-xs font-medium text-text-primary">② 其他关联（人工录入的长期知识：产业链、事件、名称、历史联动……）</span>
-            <span className="text-[11px] text-text-muted">重点观察池里同属一个关注板块的，自动互相记上（待核）；删掉或标不成立的不会再自动加回来</span>
+            <span className="text-[11px] text-text-muted">重点观察池里同属一个关注板块的，自动互相记上（待核）；移出观察池时一起删掉（标了不成立的留着，不会再自动加回来）</span>
           </div>
           {!grouped.length ? <div className="text-xs text-text-muted">还没有录入其他关联。板块关联里点「记为关联」、重点观察池里同板块的，都会进这里。</div> : grouped.map(([t, rs]) => (
             <div key={t}>

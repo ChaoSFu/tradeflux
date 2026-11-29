@@ -590,14 +590,65 @@ class TestPoolSectorLink:
         assert self._links(db, self.A) == [("concept", "芯片概念", self.B, "B", "sector_relation")]
         assert self._links(db, self.B) == [("concept", "芯片概念", self.A, "B", "pool_sector")]
 
-    def test_移出观察池的不再新关联_已记的保留(self, db):
+    def test_移出观察池_自动关联一起删_也不再新关联(self, db):
+        """2026-11-30 用户定：观察池只看最强势的票，走弱出池就不用再观察，跟它的自动关联也一起删。"""
         self._seed(db)
         store.add_watch(db, U, self.A, D2)
         store.add_watch(db, U, self.B, D2)
+        assert len(self._links(db, self.B)) == 1
         store.remove_watch(db, U, self.A, D3)
+        assert self._links(db, self.A) == [] and self._links(db, self.B) == [], "两个方向都删"
         store.add_watch(db, U, self.C, D3)
-        assert self._links(db, self.C) == [], "A 那天已经不在池里"
-        assert len(self._links(db, self.B)) == 1, "移出观察池不删已经记下的关联"
+        assert self._links(db, self.C) == [], "A 已经不在池里"
+
+    def test_出池时核过成立的_写过备注和人工记录的也删_不成立的留着(self, db):
+        from app.models.market_recap import LeaderRelation, LeaderResponseDaily
+        self._seed(db)
+        for c in (self.A, self.B, self.C):
+            store.add_watch(db, U, c, D2)
+        ab = next(r for r in store.relations_for(db, U, [self.A]) if r.related_code == self.B)
+        ba = store.relations_for(db, U, [self.B])[0]
+        ac = next(r for r in store.relations_for(db, U, [self.A]) if r.related_code == self.C)
+        store.upsert_relation(db, U, {**store.relation_dict(ab), "confidence_status": "verified", "note": "确实联动"}, D2)
+        store.upsert_relation(db, U, {**store.relation_dict(ba), "confidence_status": "rejected"}, D2)
+        store.upsert_response(db, U, D2, ac.id, "no_response")
+        manual = store.upsert_relation(db, U, {"leader_code": self.A, "related_code": self.B, "attribute_type": "event",
+                                               "attribute_value": "同一事件", "source": "manual"}, D2)
+        store.remove_watch(db, U, self.A, D3)
+        left = {(r.leader_code, r.related_code, r.source, r.confidence_status)
+                for r in db.query(LeaderRelation).filter(LeaderRelation.owner == U)}
+        assert (self.B, self.A, "pool_sector", "rejected") in left, "标了不成立的留着，免得重新入池又加回来"
+        assert (self.A, self.B, "manual", "unverified") in left, "人工记的不动"
+        assert not any(src == "pool_sector" and st != "rejected" and self.A in (a, b) for a, b, src, st in left), \
+            "核过成立的、写过备注的、记过人工响应的自动关联都删"
+        assert db.query(LeaderResponseDaily).filter(LeaderResponseDaily.relation_id == ac.id).count() == 0, \
+            "删掉的关联，每天的人工记录一起删"
+        assert db.query(LeaderRelation).filter(LeaderRelation.id == manual.id).count() == 1
+
+    def test_重新入池会再关联上_不成立的不加回来(self, db):
+        self._seed(db)
+        for c in (self.A, self.B, self.C):
+            store.add_watch(db, U, c, D2)
+        ba = store.relations_for(db, U, [self.B])[0]
+        store.upsert_relation(db, U, {**store.relation_dict(ba), "confidence_status": "rejected"}, D2)
+        store.remove_watch(db, U, self.A, D3)
+        store.add_watch(db, U, self.A, D3)
+        assert self._links(db, self.A) == [("concept", "芯片概念", self.B, "B", "pool_sector"),
+                                           ("industry", "通信设备", self.C, "A", "pool_sector")]
+        assert self._links(db, self.B) == [], "B → A 标过不成立，不自动加回来"
+        # 撤销取消观察同理
+        store.remove_watch(db, U, self.C, D3)
+        assert store.restore_watch(db, U, self.C, D3)
+        assert ("industry", "通信设备", self.A, "A", "pool_sector") in self._links(db, self.C)
+
+    def test_翻看旧日期_不会把已出池的又关联回来(self, db):
+        """自动关联按此刻的观察池记：A 在 D2 那天的池子里，但现在已经出池。"""
+        self._seed(db)
+        store.add_watch(db, U, self.A, D1)
+        store.add_watch(db, U, self.B, D1)
+        store.remove_watch(db, U, self.A, D3)
+        assert store.link_pool_sectors(db, U, D2) == 0
+        assert self._links(db, self.B) == []
 
     def test_打开复盘页补上功能上线前已在池里的(self, db, cal):
         from app.auth import require_auth
@@ -619,6 +670,27 @@ class TestPoolSectorLink:
         assert {w["code"]: w["relations"] for w in res.json()["watch_pool"]} == {self.A: 1, self.B: 1}, \
             "A 对 B 有两条（芯片概念 + 事件），关联股只算 1 只"
         assert len(self._links(db, self.A)) == 2
+
+    def test_打开复盘页清掉已出池的自动关联(self, db, cal):
+        """改版前出池的（比如 11-30 的阳光照明）：自动关联还挂着，打开复盘页时清掉，不用手动。"""
+        from app.auth import require_auth
+        from app.database import get_db
+        from app.models.market_recap import RecapWatchStock
+        from app.routers import market_recap
+        self._seed(db)
+        store.add_watch(db, U, self.A, D1)
+        store.add_watch(db, U, self.B, D1)
+        # 照改版前的样子出池：只写 removed_date，关联没删
+        row = db.query(RecapWatchStock).filter(RecapWatchStock.stock_code == self.A).one()
+        row.removed_date = D2
+        db.commit()
+        assert len(self._links(db, self.B)) == 1
+        app = FastAPI()
+        app.include_router(market_recap.router)
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[require_auth] = lambda: U
+        assert TestClient(app).get(f"/market-recap/{D3.isoformat()}").status_code == 200
+        assert self._links(db, self.B) == [] and self._links(db, self.A) == []
 
 
 class TestRelationReason:
