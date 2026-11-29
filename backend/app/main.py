@@ -3,7 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .database import init_db
-from .routers import stocks, sectors, reviews, market_state, screening, admin, auth, watchlist, market_index, trade_journal, market_effects, turnover, weak_to_strong_radar, limit_up_radar, speculation_radar, leader_cycle, pre_trade_check, data_audit, sector_trend, large_cap, market_recap
+from .routers import stocks, sectors, market_state, screening, admin, auth, watchlist, market_index, market_effects, turnover, weak_to_strong_radar, limit_up_radar, speculation_radar, leader_cycle, pre_trade_check, data_audit, sector_trend, large_cap, market_recap
 
 
 _scheduler = None  # 全局暴露，供 admin router 查询状态
@@ -67,14 +67,12 @@ app.add_middleware(
 
 app.include_router(stocks.router, prefix=settings.API_PREFIX)
 app.include_router(sectors.router, prefix=settings.API_PREFIX)
-app.include_router(reviews.router, prefix=settings.API_PREFIX)
 app.include_router(market_state.router, prefix=settings.API_PREFIX)
 app.include_router(screening.router, prefix=settings.API_PREFIX)
 app.include_router(admin.router, prefix=settings.API_PREFIX)
 app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(watchlist.router, prefix=settings.API_PREFIX)
 app.include_router(market_index.router, prefix=settings.API_PREFIX)
-app.include_router(trade_journal.router, prefix=settings.API_PREFIX)
 app.include_router(market_effects.router, prefix=settings.API_PREFIX)
 app.include_router(turnover.router, prefix=settings.API_PREFIX)
 app.include_router(weak_to_strong_radar.router, prefix=settings.API_PREFIX)

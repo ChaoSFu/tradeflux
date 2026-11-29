@@ -179,26 +179,4 @@ class LimitUpRadarResponse(BaseModel):
     warnings: List[str] = []
 
 
-class LimitUpRadarRefreshResponse(BaseModel):
-    ok: bool
-    # 后台线程执行：POST 立即返回 running=true，页面轮询 /refresh/status 到 running=false
-    # 再刷新数据。整个刷新实测约40秒（东财3接口+100只K线），同步返回会被前端超时掐断
-    running: bool = False
-    step: Optional[str] = None    # 当前进行到哪一步，给按钮上显示
-    trade_date: Optional[str] = None
-    limit_up_written: int = 0
-    broken_written: int = 0
-    scores_recomputed: int = 0    # 本次重算了几只股票的龙头分/风险分
-    refreshed_at: Optional[str] = None
-    # 刷新失败时不删已有数据：ok=False + 上次成功时间，页面继续显示旧数据并明确
-    # 标注 REFRESH FAILED，绝不伪装成最新
-    error: Optional[str] = None
-    last_success_at: Optional[str] = None
-    # 本次总耗时与各步耗时（秒）。报出来才知道慢在哪——"尽量快"要能被验证，
-    # 不能只是感觉。2026-08-26 把明细与召回改成并行、明细内部3个接口也并发之后，
-    # 这两个数字是判断改动是否真的生效的唯一依据。
-    elapsed: Optional[float] = None
-    timings: Optional[dict] = None
-
-
 GroupMode = Literal["all_watched_sectors", "primary"]

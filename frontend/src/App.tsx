@@ -2,7 +2,6 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { Layout } from '@/components/layout/Layout'
 import Home from '@/pages/Home'
 import MarketTrend from '@/pages/MarketTrend'
-import MarketEffects from '@/pages/MarketEffects'
 import Dashboard from '@/pages/Dashboard'
 import StockPool from '@/pages/StockPool'
 import Watchlist from '@/pages/Watchlist'
@@ -12,16 +11,11 @@ import PoolConfig from '@/pages/PoolConfig'
 import { RequireLogin } from '@/components/auth/RequireLogin'
 import SectorTrend from '@/pages/SectorTrend'
 import SectorEmotion from '@/pages/SectorEmotion'
-import DailyReview from '@/pages/DailyReview'
-import LimitMovesDashboard from '@/pages/LimitMovesDashboard'
 import LimitMovesAnalysis from '@/pages/LimitMovesAnalysis'
-import TradeJournal from '@/pages/TradeJournal'
 import TurnoverOverview from '@/pages/TurnoverOverview'
 import LargeCapOverview from '@/pages/LargeCapOverview'
 import MarketRecap from '@/pages/MarketRecap'
 import WeakToStrongRadar from '@/pages/WeakToStrongRadar'
-import SpeculationRadar from '@/pages/SpeculationRadar'
-import LimitUpSectorRadar from '@/pages/LimitUpSectorRadar'
 import WeakToStrongRadarGuide from '@/pages/WeakToStrongRadarGuide'
 import PreTradeCheck from '@/pages/PreTradeCheck'
 import DataHealth from '@/pages/DataHealth'
@@ -64,27 +58,23 @@ export default function App() {
             <Route path="sector-emotion" element={<SectorEmotion />} />
             <Route path="weak-to-strong-radar" element={<WeakToStrongRadar />} />
             <Route path="weak-to-strong-radar/guide" element={<WeakToStrongRadarGuide />} />
-            <Route path="review" element={<DailyReview />} />
-            <Route path="trade-journal" element={<TradeJournal />} />
             <Route path="pre-trade-check" element={<PreTradeCheck />} />
             {/* 数据体检：管理功能（后端接口同样要登录） */}
             <Route path="data-health" element={<DataHealth />} />
             {/* ── 涨跌停分析：四合一整合页 ─────────────────────────────
-                旧的四个页面**没有删**，挪到 /legacy/* 继续可访问。整合页有没有
-                漏掉东西，只有对着原页面才看得出来；redirect 如果同时让原页面
-                失联，就等于把这个校验能力一起丢了。 */}
-            <Route path="limit-moves-analysis" element={<LimitMovesAnalysis />} />
-            <Route path="legacy/limit-moves" element={<LimitMovesDashboard />} />
-            <Route path="legacy/speculation-radar" element={<SpeculationRadar />} />
-            <Route path="legacy/limit-up-radar" element={<LimitUpSectorRadar />} />
-            <Route path="legacy/market-effects" element={<MarketEffects />} />
-            {/* 老书签 / 老链接落到整合页。replace 不留历史，避免返回键在
+                2026-11-30 旧版页面（涨跌停概览、破局雷达、涨停板块雷达、市场效应、日复盘、交易复盘）
+                代码已删。老书签 / 老链接落到取代它们的新页面；replace 不留历史，避免返回键在
                 重定向和目标页之间来回弹 */}
-            {['limit-moves', 'speculation-radar', 'limit-up-radar', 'market-effects']
+            <Route path="limit-moves-analysis" element={<LimitMovesAnalysis />} />
+            {['limit-moves', 'speculation-radar', 'limit-up-radar', 'market-effects',
+              'legacy/limit-moves', 'legacy/speculation-radar', 'legacy/limit-up-radar', 'legacy/market-effects']
               .map((p) => (
                 <Route key={p} path={p}
                        element={<Navigate to="/limit-moves-analysis" replace />} />
               ))}
+            {['review', 'trade-journal'].map((p) => (
+              <Route key={p} path={p} element={<Navigate to="/market-recap" replace />} />
+            ))}
             <Route path="turnover" element={<TurnoverOverview />} />
             <Route path="large-cap" element={<LargeCapOverview />} />
           </Route>

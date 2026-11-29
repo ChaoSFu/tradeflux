@@ -3,7 +3,6 @@
 
   ① 选股 prompt 每次任务的调用上限：满了这一问不发、抛 PromptError 的子类（调用方照「没拿到」走兜底）
   ② fuyao dump 没接上的股票：只差当日那根的不再逐只拉 K 线；真缺历史的按日期问 prompt；补不上的才逐只拉
-  ③ 涨停雷达刷新算分：库里历史 + prompt 问当天那根，历史不够的才逐只拉 K 线（有上限）
 外部接口一律换成假的，不碰网络。
 """
 from datetime import date, timedelta
@@ -11,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.models.stock import Stock, StockDailySnapshot
 from app.services import prompt_api as P
 from app.services.eastmoney_fetcher import build_kline_bar
 
@@ -189,84 +187,3 @@ class TestFillGapsFromPrompt:
         rest, _, _ = du._fill_history_gaps_from_prompt(
             self._infos("B"), {"B": [bar(date(2026, 11, 20))]}, {}, D3, CAL, reserve=0, log=_Log())
         assert [i.code for i in rest] == ["B"] and len(calls) == 1, "失败一次就不再接着问"
-
-
-# ═══ ③ 涨停雷达刷新算分 ═══════════════════════════════════════════════════════
-
-class TestRadarBars:
-    def _seed(self, db, code, n_hist):
-        st = Stock(code=code, name=f"股{code}", market="SH", is_st=False)
-        db.add(st)
-        db.flush()
-        days = [d for d in CAL if d < D3][-n_hist:] if n_hist else []
-        for d in days:
-            db.add(StockDailySnapshot(stock_id=st.id, date=d, close_price=10.0, pct_change=0.0,
-                                      is_settled=True))
-        db.commit()
-        return st
-
-    def test_历史够的不拉K线_当天那根问prompt(self, db, monkeypatch):
-        from app.services import limit_up_detail_service as svc
-        a = self._seed(db, "600001", 61)
-        b = self._seed(db, "600002", 10)          # 历史不够：逐只拉
-        asked = []
-
-        def fake_codes(codes, fields=None, on=None):
-            asked.append(list(codes))
-            rows = {}
-            for c in codes:
-                r = P.parse_row_on(dated_item(c, D3, c=11.0, chg=10.0), D3)
-                rows[c] = r
-            return rows
-        monkeypatch.setattr(P, "fetch_codes", fake_codes)
-        kl = []
-
-        def fake_kl(infos, days=65, max_workers=5, delay_between=0.1, require_date=None):
-            kl.append(([i.code for i in infos], max_workers))
-            return {i.code: [bar(d) for d in CAL[-40:-1]] for i in infos}
-        monkeypatch.setattr(svc, "fetch_klines_batch", fake_kl)
-
-        stats = {}
-        out = svc._radar_bars(db, [a, b], D3, stats)
-        assert asked == [["600001", "600002"]], "当天那根一问全部"
-        assert kl == [(["600002"], svc._RADAR_KLINE_WORKERS)], "只有历史不够的才逐只拉，低并发"
-        assert out["600001"][-1].date == D3 and out["600001"][-1].close_price == 11.0
-        assert out["600001"][-1].is_limit_up, "当天那根照常判涨停"
-        assert len(out["600001"]) == 62, "61 根库里历史 + 当天那根"
-        assert out["600002"][-1].date == D3
-        assert stats["kline_stocks"] == 1 and stats["kline_skipped"] == 0 and stats["today_from_prompt"] == 2
-
-    def test_库里历史断档的也逐只拉_不把当天那根接在几周前后面(self, db, monkeypatch):
-        from app.services import limit_up_detail_service as svc
-        a = self._seed(db, "600001", 61)
-        old = Stock(code="600009", name="掉出池子", market="SH", is_st=False)
-        db.add(old)
-        db.flush()
-        for d in [d for d in CAL if d <= date(2026, 9, 15)][-61:]:
-            db.add(StockDailySnapshot(stock_id=old.id, date=d, close_price=10.0, pct_change=0.0, is_settled=True))
-        db.commit()
-        monkeypatch.setattr(P, "fetch_codes", lambda codes, fields=None, on=None: {})
-        kl = []
-        monkeypatch.setattr(svc, "fetch_klines_batch",
-                            lambda infos, **k: kl.append([i.code for i in infos]) or {})
-        svc._radar_bars(db, [a, old], D3, {})
-        assert kl == [["600009"]]
-
-    def test_逐只K线有上限_prompt失败退回库里那天的快照(self, db, monkeypatch):
-        from app.services import limit_up_detail_service as svc
-        monkeypatch.setattr(svc, "_RADAR_KLINE_CAP", 1)
-        a = self._seed(db, "600001", 61)
-        db.add(StockDailySnapshot(stock_id=a.id, date=D3, close_price=10.5, pct_change=5.0, is_settled=False))
-        b, c = self._seed(db, "600002", 0), self._seed(db, "600003", 0)
-        db.commit()
-
-        def boom(codes, fields=None, on=None):
-            raise P.PromptError("挂了")
-        monkeypatch.setattr(P, "fetch_codes", boom)
-        monkeypatch.setattr(svc, "fetch_klines_batch",
-                            lambda infos, **k: {i.code: [bar(CAL[-2])] for i in infos})
-        stats = {}
-        out = svc._radar_bars(db, [a, b, c], D3, stats)
-        assert out["600001"][-1].date == D3 and out["600001"][-1].close_price == 10.5
-        assert stats["kline_stocks"] == 1 and stats["kline_skipped"] == 1 and "prompt_error" in stats
-        assert out["600003"] == []

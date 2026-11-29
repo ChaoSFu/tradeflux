@@ -49,15 +49,6 @@ class CohortMember(BaseModel):
     outcome_source: Optional[str] = None
 
 
-class MarketEffectHistoryPoint(BaseModel):
-    trade_date: date
-    profit_strength: float
-    loss_strength: float
-    quadrant: str
-    lifecycle_state: str
-    breadth_source: str
-
-
 class CohortSeriesValue(BaseModel):
     """曲线上一天一组的取值。**median 为 None 就是断点**，前端不许填 0。"""
     median_pct_change: Optional[float] = None
