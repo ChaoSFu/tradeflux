@@ -155,6 +155,9 @@ def _setup(db):
          "scenario": "A", "planned_stop": 10.2}]})
     store.add_watch(db, U, "002086", D3, name="东方海洋", deep=True)
     for rel in ("002001", "002002", "002003"):
+        # 关联股要在观察池里才显示（2026-11-30）
+        store.add_watch(db, U, rel, D3)
+    for rel in ("002001", "002002", "002003"):
         store.upsert_relation(db, U, {"leader_code": "002086", "related_code": rel, "attribute_type": "concept",
                                       "attribute_value": "海洋经济"}, D3)
     store.lock(db, U, D3, CAL, now=datetime(2026, 11, 6, 20, 0))

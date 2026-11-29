@@ -278,7 +278,9 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
   }
   const rels = (data?.relations ?? []).filter((r) => !q || r.related_code.includes(q) || (r.related_name ?? '').includes(q) || r.attribute_value.includes(q))
   const grouped = ATTR_ORDER.map((t) => [t, rels.filter((r) => r.attribute_type === t)] as const).filter(([, rs]) => rs.length)
-  const recordedFor = new Set((data?.relations ?? []).filter((r) => r.related_code === form.related_code).map((r) => r.attribute_value))
+  // 「记没记过」看全部记录（含关联股不在观察池、不显示的），免得同一条再记一遍
+  const recorded = data?.recorded ?? data?.relations ?? []
+  const recordedFor = new Set(recorded.filter((r) => r.related_code === form.related_code).map((r) => r.attribute_value))
   const leaderTime = data?.leader.facts?.first_limit_time
   const sum = data?.summary
   const save = async (s: { attribute_type: AttributeType; attribute_value: string; related_code: string; related_name?: string | null; evidence?: string | null; source?: string; confidence_status?: string }) => {
@@ -318,7 +320,7 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
       refresh()
     } catch (e: any) { setFormErr(e?.message ?? '保存失败') }  // eslint-disable-line @typescript-eslint/no-explicit-any
   }
-  const adopted = new Set((data?.relations ?? []).filter((r) => r.attribute_type === 'industry' || r.attribute_type === 'concept')
+  const adopted = new Set(recorded.filter((r) => r.attribute_type === 'industry' || r.attribute_type === 'concept')
     .map((r) => `${r.attribute_value}|${r.related_code}`))
   const onPlan = (r: Row) => onAddPlan({
     stock_code: r.related_code, stock_name: r.related_name ?? r.facts?.name ?? null, leader_code: code,
@@ -357,6 +359,11 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
                 <span key={k} className={SYS_TONE[k]}>{sum.response_labels[k]} {sum.by_response[k]}</span>
               ))}
               {sum.manual_pending > 0 && <span className="text-text-muted">人工待验证 {sum.manual_pending}</span>}
+              {!!sum.hidden_not_in_pool && (
+                <span className="text-text-muted" title="记录没删：关联股加回重点观察池就会再显示、再计数">
+                  另有 {sum.hidden_not_in_pool} 只关联股不在观察池，已隐藏
+                </span>
+              )}
               <label className="ml-auto flex items-center gap-1 text-text-muted">
                 <input type="checkbox" checked={showRejected} onChange={(e) => setShowRejected(e.target.checked)} />显示「不成立」的
               </label>

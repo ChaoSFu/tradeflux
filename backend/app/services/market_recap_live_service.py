@@ -395,7 +395,8 @@ def build_live(db: Session, owner: str, local_now: Optional[datetime] = None) ->
     pool_day = sess["target_date"] or local_now.date()
     watch = store.watch_pool(db, owner, max(pool_day, local_now.date()))
     deep_codes = [w.stock_code for w in watch if w.deep]
-    rels = store.relations_for(db, owner, deep_codes) if deep_codes else []
+    rels = (store.relations_for(db, owner, deep_codes, related_in=[w.stock_code for w in watch])
+            if deep_codes else [])     # 关联股不在观察池的不跟（2026-11-30）
     chosen = store.chosen_version(db, owner, ref, cal) if ref else None
     plan_source, plans, plan_meta = None, [], {}
     if chosen is not None:
