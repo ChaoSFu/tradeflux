@@ -84,15 +84,18 @@ def _unwritten_index_points(db, day) -> set:
     return watched - have
 
 
-def _fetch_boards_by_fs(fs_code: str, label: str, client: "httpx.Client | None" = None) -> list[dict]:
+def _fetch_boards_by_fs(fs_code: str, label: str,
+                        client: "httpx.Client | None" = None) -> tuple[list[dict], str]:
     """
-    拉取指定 fs 类型的全量板块列表。
+    拉取指定 fs 类型的全量板块列表。返回 (板块, 状态)：状态 "ok" 全拿到、"partial" 中途某页失败、
+    "failed" 第 1 页就拿不到（2026-11-29 加：调用方据此判「接口不通」，后面几类不再试）。
     client 建议传入调用方持有的复用连接（同一进程内多次分页请求共用一条连接，
     减少握手次数）；不传则每次自己新建（向后兼容）。
     """
     all_boards: list[dict] = []
     page = 1
     total = None
+    status = "ok"
     own_client = client is None
     if own_client:
         client = httpx.Client(headers=_HTTP_HEADERS, follow_redirects=True)
@@ -131,6 +134,7 @@ def _fetch_boards_by_fs(fs_code: str, label: str, client: "httpx.Client | None" 
                 time.sleep(wait)
         if data is None:
             print(f"  [{label}] 第{page}页重试3次均失败，跳过此页")
+            status = "failed" if page == 1 else "partial"
             break
 
         diff = (data.get("data") or {}).get("diff") or []
@@ -148,7 +152,9 @@ def _fetch_boards_by_fs(fs_code: str, label: str, client: "httpx.Client | None" 
 
     if own_client:
         client.close()
-    return all_boards
+    if status == "ok" and total and len(all_boards) < total:
+        status = "partial"
+    return all_boards, status
 
 
 def _fetch_board_stock_count(bk_code: str, client: "httpx.Client | None" = None) -> int:
@@ -260,32 +266,62 @@ def _upsert_sector_index_bar(db, board: dict, code: str, trade_date, settled: bo
     return True
 
 
-def sync_board_metadata(db, update_stock_count: bool = True) -> tuple[int, int]:
+def _quotes_current(db, day) -> tuple[bool, str]:
+    """
+    库里关注板块展示的数据是不是 day 收盘那一份（2026-11-29 用户定：库里跟最新的一致就不拉，对不上才拉）。
+
+    按结果核对、零请求：每个关注板块都有 day 的收盘点位（东财没有指数日线的除外，见数据体检的 no_data），
+    并且板块上展示的今日涨幅跟那根点位的涨跌幅一致。两条路写的都满足：板块列表收盘后写的（点位和涨幅
+    同一份 f3），列表被掐、push2his 补点位再用点位刷新涨幅的（refresh_watched_sector_quotes）。
+    对不上的典型：早上 09:27 列表拉到了（集合竞价的涨幅），收盘后被掐——点位是 push2his 补的收盘值，
+    板块上挂的还是早上的涨幅。
+    只看关注板块：排名、顶栏、板块雷达都只用关注板块；非关注板块的行情只靠板块列表，列表不通时会旧。
+    """
+    from app.models.market_index import SectorIndexDaily
+    from app.services.data_audit_service import load_no_data_codes
+    watched = db.query(Sector).filter(Sector.is_watched.is_(True)).all()
+    if not watched:
+        return False, "没有关注板块"
+    no_data = set(load_no_data_codes(db))
+    pct = {c: p for c, p in db.query(SectorIndexDaily.sector_code, SectorIndexDaily.pct_change)
+           .filter(SectorIndexDaily.date == day,
+                   SectorIndexDaily.sector_code.in_([x.code for x in watched]))}
+    missing = [x.code for x in watched if x.code not in pct and x.code not in no_data]
+    if missing:
+        return False, f"{len(missing)} 个关注板块还没有 {day} 的收盘点位"
+    stale = [x.code for x in watched
+             if pct.get(x.code) is not None and abs((x.pct_change_30d or 0) - round(pct[x.code], 2)) > 0.005]
+    if stale:
+        return False, f"{len(stale)} 个关注板块展示的今日涨幅跟 {day} 收盘对不上"
+    return True, f"{len(pct)} 个关注板块的点位和涨幅都已是 {day} 收盘的"
+
+
+# 成份股数量（周六全量 / 手动全量才拉）：只拉关注板块、低并发；开头连着这么多个都失败就判接口不通、停手
+_COUNT_WORKERS = 3
+_COUNT_FAIL_FAST = 10
+
+
+def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False) -> tuple[int, int]:
     """
     第1步：同步全量板块元数据。
-    update_stock_count=True：额外并发拉取各板块成份股数量（全量同步时使用，约+15s）。
+    update_stock_count=True：额外拉关注板块的成份股数量（全量同步时使用）。
     update_stock_count=False：仅更新涨跌幅/换手/市值等，跳过成份股数量（meta_only 模式）。
+    force=True：库里已是最新也照拉（默认按 _quotes_current 判，一致就不拉）。
     返回 (新增数, 更新数)
-    """
-    print("\n[第1步] 拉取东财全量板块元数据...")
-    all_boards: list[tuple[dict, str]] = []
 
-    # 3种板块类型共用一条长连接（不再每页都新建连接），减少握手次数。
-    # 先预热：冷连接直接打接口会被静默丢弃（见 _warmed_client）。2026-10 clist 反复返回
-    # 空响应，跟那段描述的现象一样，而同一天走预热连接的 push2his 是通的。
-    # 这只是推测的原因：有没有用要看之后每天的「板块指数当日点位」
-    with _warmed_client(headers=_HTTP_HEADERS, tag="sync_boards") as client:
-        for fs_code, sector_type, label in BOARD_TYPES:
-            boards = _fetch_boards_by_fs(fs_code, label, client=client)
-            print(f"  {label}共 {len(boards)} 个")
-            for b in boards:
-                all_boards.append((b, sector_type))
-            time.sleep(0.5)
+    2026-11-29 三处改动（生产 11-25 起每天 15:30 板块列表都拿不到，此刻 push2 / push2delay 502、push2his 断连）：
+      · 先看库里是不是已经是最新收盘的数据，是就不拉（盘中 / 盘前照拉——那时最新的就是此刻）。
+      · 板块列表第 1 页就拿不到 = 接口不通：后面几类不再各试 3 次，成份股数量（同一个接口）也不拉。
+        原来 11-28 那次照样发了 921 个注定失败的请求。
+      · 成份股数量只拉关注板块（约 300 个，原来全部 921 个）、3 并发（原来 20）。
+    """
+    global _index_missing
+    from datetime import datetime as _dt
+    from app.services.eastmoney_fetcher import bar_is_settled, probe_market_now, SH_TZ
 
     # 收没收盘用市场自己的时间判（比本机时钟可靠，也不用硬编码15:00和半日市）。
     # 只问一次，下面几百个板块共用。探测失败退回本机时钟并明说。
-    from datetime import datetime as _dt
-    from app.services.eastmoney_fetcher import bar_is_settled, probe_market_now, SH_TZ
+    # 周末市场时钟停在周五收盘，_today 就是周五
     _now = probe_market_now()
     if _now is None:
         _now = _dt.now(SH_TZ)
@@ -294,26 +330,58 @@ def sync_board_metadata(db, update_stock_count: bool = True) -> tuple[int, int]:
     _settled = bar_is_settled(_today, _now)
 
     new_count = updated_count = bar_count = 0
-    for board, sector_type in all_boards:
-        name = board.get("f14") or ""
-        if not name or any(kw in name for kw in DYNAMIC_BOARD_KEYWORDS):
-            continue
-        sector, is_new = _upsert_board(db, board, sector_type)
-        if sector is None:
-            continue  # _upsert_board 内部已过滤无名称板块
-        if is_new:
-            new_count += 1
-        else:
-            updated_count += 1
-        if _upsert_sector_index_bar(db, board, sector.code, _today, _settled):
-            bar_count += 1
+    list_down = False
+    current, why = (False, "")
+    if _settled and not force:
+        current, why = _quotes_current(db, _today)
+    if current:
+        print(f"\n[第1步] 库里已是最新：{why}——这次不拉板块列表")
+    else:
+        if _settled and why:
+            print(f"\n[第1步] 库里跟 {_today} 收盘对不上（{why}），拉板块列表")
+        print("\n[第1步] 拉取东财全量板块元数据...")
+        all_boards: list[tuple[dict, str]] = []
 
-    db.commit()
-    print(f"  板块元数据同步完成: 新增 {new_count} 个，更新 {updated_count} 个")
-    global _index_missing
+        # 3种板块类型共用一条长连接（不再每页都新建连接），减少握手次数。
+        # 先预热：冷连接直接打接口会被静默丢弃（见 _warmed_client）。2026-10 clist 反复返回
+        # 空响应，跟那段描述的现象一样，而同一天走预热连接的 push2his 是通的。
+        # 这只是推测的原因：有没有用要看之后每天的「板块指数当日点位」
+        with _warmed_client(headers=_HTTP_HEADERS, tag="sync_boards") as client:
+            for k, (fs_code, sector_type, label) in enumerate(BOARD_TYPES):
+                boards, status = _fetch_boards_by_fs(fs_code, label, client=client)
+                print(f"  {label}共 {len(boards)} 个")
+                for b in boards:
+                    all_boards.append((b, sector_type))
+                if status == "failed":
+                    rest = "、".join(x[2] for x in BOARD_TYPES[k + 1:])
+                    list_down = not all_boards
+                    print(f"  ❌ {label}第 1 页 3 次都拿不到，判定板块列表接口不通"
+                          + (f"：{rest}不再试" if rest else "")
+                          + ("；成份股数量也不拉（同一个接口）" if update_stock_count and list_down else ""))
+                    break
+                time.sleep(0.5)
+
+        for board, sector_type in all_boards:
+            name = board.get("f14") or ""
+            if not name or any(kw in name for kw in DYNAMIC_BOARD_KEYWORDS):
+                continue
+            sector, is_new = _upsert_board(db, board, sector_type)
+            if sector is None:
+                continue  # _upsert_board 内部已过滤无名称板块
+            if is_new:
+                new_count += 1
+            else:
+                updated_count += 1
+            if _upsert_sector_index_bar(db, board, sector.code, _today, _settled):
+                bar_count += 1
+
+        db.commit()
+        print(f"  板块元数据同步完成: 新增 {new_count} 个，更新 {updated_count} 个")
+
     _index_missing = 0
     if _settled:
-        print(f"  板块指数当日点位: {bar_count} 个（RS_sector 基准，零新增请求）")
+        if not current:
+            print(f"  板块指数当日点位: {bar_count} 个（RS_sector 基准，零新增请求）")
         _index_missing = len(_unwritten_index_points(db, _today))
         if _index_missing:
             print(f"  ❌ 板块指数当日点位没写全：{_index_missing} 个关注板块缺今天那根"
@@ -322,34 +390,46 @@ def sync_board_metadata(db, update_stock_count: bool = True) -> tuple[int, int]:
         print(f"  尚未收盘，跳过板块指数当日点位——盘中的 f2 不是收盘点位，"
               f"写进去就是让盘中值冒充收盘")
 
-    if not update_stock_count:
+    if not update_stock_count or list_down:
         return new_count, updated_count
 
-    # ── 并发拉取各板块成份股数量，更新 stock_count ──────────────────────────
-    print("\n[第1步-补充] 并发拉取各板块成份股数量...")
+    # ── 拉关注板块的成份股数量，更新 stock_count ──────────────────────────
+    print("\n[第1步-补充] 拉取关注板块的成份股数量...")
     t0 = time.time()
-    all_sectors = db.query(Sector).filter(Sector.code.isnot(None)).all()
-    code_to_sector = {s.code: s for s in all_sectors}
+    code_to_sector = {s.code: s for s in db.query(Sector)
+                      .filter(Sector.code.isnot(None), Sector.is_watched.is_(True)).all()}
 
-    ok_count = skip_count = 0
-    max_workers = 20
+    import threading
+    ok_count = skip_count = unsent = 0
+    stop = threading.Event()
 
-    def _fetch_one(code: str, client: httpx.Client) -> tuple[str, int]:
-        return code, _fetch_board_stock_count(code, client=client)
+    tally_lock = threading.Lock()
+    tally = {"ok": 0, "fail": 0}
 
-    # 共享连接池的 Client，888 个板块复用少量长连接，不再各自握手
+    def _fetch_one(code: str, client: httpx.Client) -> tuple[str, "int | None"]:
+        if stop.is_set():
+            return code, None               # 判定接口不通之后排着的，不发
+        total = _fetch_board_stock_count(code, client=client)
+        with tally_lock:                    # 在工作线程里判，别等主线程读到结果——那时排着的早发出去了
+            tally["ok" if total >= 0 else "fail"] += 1
+            if tally["ok"] == 0 and tally["fail"] >= _COUNT_FAIL_FAST:
+                stop.set()
+        return code, total
+
     with httpx.Client(
         headers=_HTTP_HEADERS,
-        limits=httpx.Limits(max_connections=max_workers, max_keepalive_connections=max_workers),
+        limits=httpx.Limits(max_connections=_COUNT_WORKERS, max_keepalive_connections=_COUNT_WORKERS),
     ) as shared_client:
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        with ThreadPoolExecutor(max_workers=_COUNT_WORKERS) as executor:
             futures = {
                 executor.submit(_fetch_one, code, shared_client): code
                 for code in code_to_sector
             }
             for i, future in enumerate(as_completed(futures), 1):
                 code, total = future.result()
-                if total >= 0:  # -1 表示失败，保持原值
+                if total is None:
+                    unsent += 1
+                elif total >= 0:  # -1 表示失败，保持原值
                     code_to_sector[code].stock_count = total
                     ok_count += 1
                 else:
@@ -359,7 +439,8 @@ def sync_board_metadata(db, update_stock_count: bool = True) -> tuple[int, int]:
 
     db.commit()
     elapsed = time.time() - t0
-    print(f"  成份股数量更新完成: 成功 {ok_count} 个，失败保持原值 {skip_count} 个，耗时 {elapsed:.1f}s")
+    print(f"  成份股数量更新完成: 成功 {ok_count} 个，失败保持原值 {skip_count} 个，耗时 {elapsed:.1f}s"
+          + (f"；开头连续 {_COUNT_FAIL_FAST} 个都失败，判定接口不通，其余 {unsent} 个没发" if unsent else ""))
 
     return new_count, updated_count
 
@@ -368,13 +449,46 @@ def sync_board_metadata(db, update_stock_count: bool = True) -> tuple[int, int]:
 # 第2步：个股→板块关联同步（F10 接口，增量更新）
 # ---------------------------------------------------------------------------
 
-def sync_stock_sector_relations(db, max_workers: int = 10) -> dict:
+# 只拉新面孔时（日更），这么多天内 F10 已经成功拉过的不再拉——有的票所属板块全都不在关注范围里，
+# 库里永远没有它的关联，不记一笔就会天天拉
+_F10_RECHECK_DAYS = 7
+F10_CHECKED_KEY = "board_rel:f10_checked"
+
+
+def _load_f10_checked(db) -> dict:
+    import json
+    from app.models.app_config import AppConfig
+    row = db.query(AppConfig).filter(AppConfig.key == F10_CHECKED_KEY).first()
+    try:
+        return dict(json.loads(row.value)) if row and row.value else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _save_f10_checked(db, checked: dict, today: date) -> None:
+    import json
+    from datetime import timedelta
+    from app.models.app_config import AppConfig
+    keep_from = (today - timedelta(days=30)).isoformat()
+    val = json.dumps({c: d for c, d in checked.items() if d >= keep_from}, separators=(",", ":"))
+    row = db.query(AppConfig).filter(AppConfig.key == F10_CHECKED_KEY).first()
+    if row:
+        row.value = val
+    else:
+        db.add(AppConfig(key=F10_CHECKED_KEY, value=val))
+
+
+def sync_stock_sector_relations(db, max_workers: int = 10, only_new: bool = False) -> dict:
     """
     第2步：以个股为中心，并发查询 F10 接口，增量更新 stock_sector_relations。
 
     只处理 DB 中有快照记录的活跃股票（candidates 池），
     只关联 is_watched=True 的板块。
     有变化才写入，无变化跳过。
+
+    only_new=True（日更用，2026-11-29）：只拉库里还没有关注板块关联、且近 _F10_RECHECK_DAYS 天没成功拉过
+    F10 的票——新进池子、新涨停的。其余交给周六全量：所属板块很少变，11-28 全量 259 只拉到、0 变化，
+    而原来每趟日更都把 475 只全拉一遍（一天两趟）。
     """
     from sqlalchemy import func as sqlfunc, or_
 
@@ -407,6 +521,19 @@ def sync_stock_sector_relations(db, max_workers: int = 10) -> dict:
     print(f"\n[第2步] 同步个股→板块关联")
     print(f"  最新日期: {latest_date}")
     print(f"  目标股票: {len(stocks)} 只（当日涨跌停 + 强势股池）")
+    checked = _load_f10_checked(db)
+    if only_new:
+        from datetime import timedelta
+        has_rel = {sid for (sid,) in db.query(StockSectorRelation.stock_id)
+                   .filter(StockSectorRelation.stock_id.in_(target_stock_ids)).distinct()}
+        recent = (date.today() - timedelta(days=_F10_RECHECK_DAYS)).isoformat()
+        n_all = len(stocks)
+        stocks = [x for x in stocks if x.id not in has_rel and checked.get(x.code, "") < recent]
+        print(f"  只拉新面孔：库里没有关联、近 {_F10_RECHECK_DAYS} 天也没拉过的 {len(stocks)} 只"
+              f"（其余 {n_all - len(stocks)} 只交给周六全量）")
+        if not stocks:
+            return {"stocks_processed": 0, "skipped": 0, "relations_added": 0,
+                    "relations_removed": 0, "fetch_failed": 0, "fetch_empty": 0}
 
     # ── watched 板块的 code→Sector 映射 ──────────────────────────────────
     sector_map: dict[str, Sector] = {
@@ -463,6 +590,7 @@ def sync_stock_sector_relations(db, max_workers: int = 10) -> dict:
         if not bk_codes:
             fetch_empty += 1
             continue
+        checked[stock.code] = date.today().isoformat()
         # 新的 sector_id 集合（只保留 watched 板块）
         new_ids: set[int] = {
             sector_map[code].id
@@ -490,6 +618,7 @@ def sync_stock_sector_relations(db, max_workers: int = 10) -> dict:
             db.add(StockSectorRelation(stock_id=stock.id, sector_id=sid))
             added += 1
 
+    _save_f10_checked(db, checked, date.today())
     db.commit()
 
     # 注意：stock_count 由 sync_board_metadata 通过东财 API(fs=b:{code}) 获取真实成份股数
@@ -513,7 +642,9 @@ def run_sync_boards(
     meta_only: bool = False,
     stocks_only: bool = False,
     write_log: bool = True,   # 命令行直接运行时自己写日志；admin 调用时由 admin 写
-    stock_count: bool = True, # 日更传 False：成份股数量 888 个并发请求，周六全量同步更新就够
+    stock_count: bool = True, # 日更传 False：成份股数量周六全量同步更新就够
+    relations_only_new: bool = False,  # 日更传 True：F10 只拉新面孔，见 sync_stock_sector_relations
+    force: bool = False,      # 库里已是最新收盘数据也照拉板块列表，见 _quotes_current
 ) -> None:
     from datetime import datetime
     today = date.today().isoformat()
@@ -538,7 +669,7 @@ def run_sync_boards(
             t0 = time.time()
             _count = stock_count and not meta_only
             print(f"\n[步骤1] 板块元数据同步（update_stock_count={'是' if _count else '否'}）...")
-            sync_board_metadata(db, update_stock_count=_count)
+            sync_board_metadata(db, update_stock_count=_count, force=force)
             elapsed = time.time() - t0
             print(f"  ✅ 板块元数据完成，耗时 {elapsed:.1f}s")
             steps.append(("板块元数据", elapsed))
@@ -546,7 +677,7 @@ def run_sync_boards(
         if not meta_only:
             t0 = time.time()
             print(f"\n[步骤2] 个股→板块关联同步（F10）...")
-            stats = sync_stock_sector_relations(db)
+            stats = sync_stock_sector_relations(db, only_new=relations_only_new)
             t1 = time.time() - t0
             print(f"  ✅ 关联同步完成，耗时 {t1:.1f}s")
             steps.append(("个股关联同步", t1))

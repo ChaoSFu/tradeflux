@@ -78,8 +78,8 @@ def test_成份股数量只在全量同步时拉(monkeypatch, kw, want):
     monkeypatch.setattr(sb, "SessionLocal", lambda: _Db())
     monkeypatch.setattr(sb, "init_db", lambda: None)
     monkeypatch.setattr(sb, "sync_board_metadata",
-                        lambda db, update_stock_count: seen.update(c=update_stock_count))
-    monkeypatch.setattr(sb, "sync_stock_sector_relations", lambda db: {
+                        lambda db, update_stock_count, **k: seen.update(c=update_stock_count))
+    monkeypatch.setattr(sb, "sync_stock_sector_relations", lambda db, **k: {
         "stocks_processed": 0, "skipped": 0, "relations_added": 0,
         "relations_removed": 0, "fetch_failed": 0})
     sb.run_sync_boards(**kw)
