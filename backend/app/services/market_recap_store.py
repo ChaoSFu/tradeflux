@@ -93,12 +93,16 @@ def add_watch(db: Session, owner: str, code: str, d: date, name: Optional[str] =
 
 
 def remove_watch(db: Session, owner: str, code: str, d: date) -> bool:
-    """只写 removed_date，不删行：之前那些天的观察池照样查得到。"""
+    """
+    只写 removed_date，不删行：之前那些天的观察池照样查得到。
+    它参与的「观察池同板块（自动）」关联一起删掉（2026-11-30，见 prune_pool_sectors）。
+    """
     row = next((r for r in watch_pool(db, owner, d) if r.stock_code == code), None)
     if row is None:
         return False
     row.removed_date = d
     db.commit()
+    prune_pool_sectors(db, owner)
     return True
 
 
@@ -378,18 +382,57 @@ def upsert_relation(db: Session, owner: str, payload: dict, d: date) -> LeaderRe
 POOL_SECTOR_SOURCE = "pool_sector"
 
 
+def current_pool(db: Session, owner: str) -> List[RecapWatchStock]:
+    """此刻的观察池（还没取消的），不看页面日期。自动关联按它记、按它清。"""
+    return (db.query(RecapWatchStock)
+            .filter(RecapWatchStock.owner == owner, RecapWatchStock.removed_date.is_(None))
+            .order_by(RecapWatchStock.added_date, RecapWatchStock.id).all())
+
+
+def prune_pool_sectors(db: Session, owner: str) -> int:
+    """
+    已经移出观察池的票，它参与的「观察池同板块（自动）」关联（两个方向）**连同每天的人工记录一起删掉**
+    （2026-11-30 用户定）：这个功能只看最强势的那批票，走弱出池就不用再观察，跟它的关联也没有正向作用——
+    核过「成立」的、写过备注的也删。
+
+    **标了「不成立」的留着**：那是「别再自动加回来」的记号。人工记的、板块关联里点「记为关联」的、
+    名称联想这些都不动——只动系统按观察池自动记的。真删不软删：软删的行会被当成「你删掉的」，
+    再加回观察池时就不会重新关联了；真删之后重新入池会照常再记上。
+    返回删掉的关联条数。
+    """
+    pool = {w.stock_code for w in current_pool(db, owner)}
+    gone = [r for r in db.query(LeaderRelation)
+            .filter(LeaderRelation.owner == owner, LeaderRelation.source == POOL_SECTOR_SOURCE,
+                    LeaderRelation.removed_at.is_(None), LeaderRelation.confidence_status != "rejected")
+            if r.leader_code not in pool or r.related_code not in pool]
+    if not gone:
+        return 0
+    ids = [r.id for r in gone]
+    (db.query(LeaderResponseDaily)
+     .filter(LeaderResponseDaily.owner == owner, LeaderResponseDaily.relation_id.in_(ids))
+     .delete(synchronize_session=False))
+    for r in gone:
+        db.delete(r)
+    db.commit()
+    return len(gone)
+
+
 def link_pool_sectors(db: Session, owner: str, d: date) -> int:
     """
     重点观察池里同属一个关注板块的两只，自动互相记为关联：两个方向各一条，每个共同板块一条，
-    记成「待核」。板块口径跟「板块关联」同一份（Sector Config 关注的行业 / 概念，当前归属）。
+    记成「待核」，first_recorded 记 d。板块口径跟「板块关联」同一份（Sector Config 关注的行业 / 概念，当前归属）。
 
-    **只补没记过的**：同一高标、同一板块、同一关联股以前记过（人工采纳的、删掉的、标了不成立的都算），
-    就不动——删掉 / 否掉的不会被自动加回来。移出观察池也不删：关联是跨日的长期知识。
+    **按此刻的观察池记**（2026-11-30 改，原来按页面日期 d 那天的池子）：翻看旧日期的复盘页，
+    不会把已经出池的票又关联回来。先清一遍已出池的（prune_pool_sectors），打开复盘页就会自愈。
+
+    **只补没记过的**：同一高标、同一板块、同一关联股记着（人工采纳的、删掉的、标了不成立的都算），
+    就不动——删掉 / 否掉的不会被自动加回来。出池时自动删掉的是真删，重新入池会再记上。
     返回新记的条数。
     """
     from ..models.sector import Sector, StockSectorRelation
     from ..models.stock import Stock
-    pool = watch_pool(db, owner, d)
+    prune_pool_sectors(db, owner)
+    pool = current_pool(db, owner)
     codes = [w.stock_code for w in pool]
     if len(codes) < 2:
         return 0
