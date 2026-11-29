@@ -369,7 +369,8 @@ export function RelationPanel({ pool, date, readOnly, selected, onSelect, extraL
 
           {/* ① ② 是同一级的两块，表头样式以 ② 为准（2026-11-30 用户提）；① 默认收起，点开才取数据 */}
           <div className="flex items-center gap-2 pt-1">
-            <span className="text-[10px] px-1 rounded bg-bg-elevated text-text-muted">数据</span>
+            {/* 标签样式也跟 ② 一致（2026-11-30 用户提） */}
+            <span className="text-[10px] px-1 rounded bg-purple-400/15 text-purple-300">数据</span>
             <button onClick={() => setPeersOpen((v) => !v)}
                     className="text-xs font-medium text-text-primary hover:text-accent text-left">
               ① 板块关联（自动：高标所在的每个板块，当天同板块的活跃股）
