@@ -125,7 +125,9 @@ def _width(s: str) -> int:
 
 
 def _table(head: List[str], rows: List[List[str]], text_last: bool = False) -> List[str]:
-    """第一列（和 text_last 时最后一列）左对齐，其余是数字、右对齐。中文按两格宽算。"""
+    """第一列（和 text_last 时最后一列）左对齐，其余是数字、右对齐。中文按两格宽算。没有行就只写一句，不出空表头。"""
+    if not rows:
+        return ["没有外部调用"]
     ws = [max([_width(h)] + [_width(r[i]) for r in rows]) for i, h in enumerate(head)]
 
     def fmt(cells):
@@ -179,6 +181,10 @@ def report(agg: dict, records: List[dict], since: datetime) -> List[str]:
 
     out += ["", "■ 按任务 × 服务器（出过失败的趟数 = 这个服务器至少失败一次的那几趟）"]
     for task, t in sorted(agg["task"].items(), key=lambda kv: -kv[1]["runs"]):
+        if not t["hosts"]:
+            # 比如大市值同步 --if-missing：今天已有快照，直接跳过，一次外部调用都没有
+            out.append(f"  {task}：{t['runs']} 趟，没有外部调用")
+            continue
         out.append(f"  {task}：{t['runs']} 趟")
         rows = []
         for host, v in sorted(t["hosts"].items(), key=lambda kv: -kv[1]["calls"]):

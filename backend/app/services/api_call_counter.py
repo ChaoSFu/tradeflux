@@ -41,6 +41,9 @@ HOST_LABEL = {
     "quotes.sina.cn": "新浪 K 线",
     "money.finance.sina.com.cn": "新浪 K 线",
     "fuyao.aicubes.cn": "fuyao 打包数据",
+    "www.csindex.com.cn": "中证指数官网（风向标）",
+    "quotederivates.eastmoney.com": "东财涨跌分布（风向标）",
+    "dycalchis.eastmoney.com": "东财严重异动预测",
 }
 
 

@@ -181,3 +181,24 @@ def test_main_reads_log_dir_and_journal(tmp_path, monkeypatch, capsys):
     assert api_health.main(["--days", "1", "--log-dir", str(tmp_path), "--journal", str(journal)]) == 0
     out = capsys.readouterr().out
     assert "2 条汇总" in out and "日更 1" in out and "大市值同步 1" in out
+
+
+def test_report_task_without_calls_has_no_empty_table():
+    """大市值同步 --if-missing 今天已有快照就直接跳过：那趟一次调用都没有，不出只有表头的空表。"""
+    recs = api_health.collect([
+        _line("a1", "日更", "2026-12-01T23:30:00", H_OK),
+        _line("b2", "大市值同步", "2026-12-01T23:30:00", {}),
+    ], datetime(2026, 11, 1))
+    out = api_health.report(api_health.aggregate(recs), recs, datetime(2026, 11, 1))
+    i = out.index("  大市值同步：1 趟，没有外部调用")
+    assert not out[i + 1].strip().startswith("服务器")
+
+    only_empty = api_health.collect([_line("c3", "大市值同步", "2026-12-01T23:30:00", {})], datetime(2026, 11, 1))
+    text = api_health.report(api_health.aggregate(only_empty), only_empty, datetime(2026, 11, 1))
+    assert not any(ln.strip().startswith("服务器") for ln in text) and "没有外部调用" in text
+
+
+def test_labels_for_windvane_and_deviation_hosts():
+    for host in ("www.csindex.com.cn", "quotederivates.eastmoney.com", "dycalchis.eastmoney.com",
+                 "fuyao.aicubes.cn", "emweb.securities.eastmoney.com"):
+        assert api_health._label(host) != host
