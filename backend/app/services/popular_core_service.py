@@ -14,6 +14,7 @@
 | high_board | 近 60 日最高连板前 10（≥3 板） | 已跟踪股票 |
 | turnover / turnover_repeat | 当日成交额前 20；近 5 个交易日 ≥3 次进前 20 | 成交额前列名单 |
 | lifecycle_restart | 断板→修复、修复→二波确认等转移 | 生命周期快照（强势池） |
+| strong_state | 高标池里当前处在连板中 / 刚断板 / 修复中 / 穿越成功的全部（core_v2，2026-12-01 加） | 高标池（近 60 日最高连板 ≥4） |
 
 排名一律是**竞争排名**（并列同名次，下一个跳号），只在对应来源完整时给出。
 
@@ -37,7 +38,9 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
-RULE_VERSION = "core_v1"
+# core_v2（2026-12-01）：加召回来源 strong_state。换版本号后，已按 core_v1 冻结的日子读不到冻结那份，按新规则现算；
+# 旧冻结数据留在表里（rule_version 区分），锁定版本里存的那份也不受影响
+RULE_VERSION = "core_v2"
 
 RULES = {
     "gain_top": 20, "lu_top": 10, "board_top": 10, "board_min": 2,
@@ -59,7 +62,11 @@ SOURCE_LABEL = {
     **{f"lu_{w}": f"{w}日涨停" for w in LU_WINDOWS},
     "board": "连板高度", "high_board": "60日高板", "turnover": "成交额",
     "turnover_repeat": "成交额反复上榜", "lifecycle_restart": "生命周期重启",
+    "strong_state": "强势状态",
 }
+# 高标池里比较强势的四个状态（用户 2026-12-01 定）：处在这四态的全部召回，不看排行
+STRONG_STATES = ("STREAKING", "BROKEN", "REPAIRING", "CROSS_SUCCESS")
+SCOPE_LEADER_POOL = "高标池（近 60 日最高连板 ≥4）"
 # 「历史人气」视角看这些依据：中期记忆、反复活跃、容量
 HISTORICAL_SOURCES = {"gain_60", "lu_60", "lu_20", "high_board", "turnover_repeat"}
 RESTART_TRANSITIONS = {
@@ -235,6 +242,14 @@ def compute(db: Session, d: date, cal: Sequence[date], latest_snapshot_date: Opt
     for c, ev in restart.items():
         picks[c].append({"source": "lifecycle_restart", "rank": None, "value": ev, "scope": "生命周期快照（强势池）"})
 
+    # 高标池强势状态（core_v2）：当天状态是连板中 / 刚断板 / 修复中 / 穿越成功的全部召回。只认当天的状态——
+    # 当天还算不出（UNKNOWN）的不拿昨天的顶上
+    strong = {c: it.lifecycle_state for c, it in life.items() if it.lifecycle_state in STRONG_STATES}
+    sources["strong_state"] = {"status": "ok" if life else "missing", "scope": SCOPE_LEADER_POOL, "n": len(strong),
+                               "note": None if life else f"{d} 没有生命周期快照"}
+    for c, st in strong.items():
+        picks[c].append({"source": "strong_state", "rank": None, "value": st, "scope": SCOPE_LEADER_POOL})
+
     # 「涨停次日均」只有股票表上的当前值：只有 d 就是最新一天时才用，历史日期不回填
     use_premium = latest_snapshot_date is not None and d == latest_snapshot_date
     fm = sdf.facts(db, d, list(picks), fetch=fetch)
@@ -243,6 +258,44 @@ def compute(db: Session, d: date, cal: Sequence[date], latest_snapshot_date: Opt
     events = compute_events(d, list(items), fm, tr, tr_prev, detail, life)
     return {"date": d, "prev_date": prev_d, "rule_version": RULE_VERSION, "rules": RULES, "sources": sources,
             "items": items, "events": events, "premium_is_current": use_premium}
+
+
+def outside_rows(db: Session, d: date, codes: Sequence[str], cal: Sequence[date],
+                 latest_snapshot_date: Optional[date] = None) -> tuple:
+    """
+    不在当天人气核心池、只因在**我的观察池**里才列出来的票（2026-12-01 补）：跟池内成员同一套字段——
+    当前状态（生命周期）、涨停次数、连板、高板、成交额……——和同一套活跃事件。原来只给区间涨幅，当前状态
+    显示「—」、事件为空，而强势股概览里明明有它的状态。
+
+    **不冻结、不进池**：观察池是每个人自己的，冻结的核心池是全市场一份。打开页面时现算，只读 d 这天的数据。
+    返回 (行列表, 事件列表)。
+    """
+    from ..models.limit_up_detail import LimitUpDailyDetail
+    from ..models.turnover_pool import TurnoverPoolDaily
+    from . import stock_day_facts as sdf
+    codes = list(dict.fromkeys(c for c in codes if c))
+    if not codes:
+        return [], []
+    i = list(cal).index(d) if d in set(cal) else None
+    prev_d = cal[i - 1] if i else None
+    tr, tr_prev = _tracked(db, d), _tracked(db, prev_d)
+    life = _lifecycle(db, d)
+    detail = {r.stock_code: r for r in db.query(LimitUpDailyDetail)
+              .filter(LimitUpDailyDetail.trade_date == d, LimitUpDailyDetail.stock_code.in_(codes))}
+    turnover = {r.stock_code: r for r in db.query(TurnoverPoolDaily)
+                .filter(TurnoverPoolDaily.date == d, TurnoverPoolDaily.stock_code.in_(codes))}
+    use_premium = latest_snapshot_date is not None and d == latest_snapshot_date
+    fm = sdf.facts(db, d, codes)
+    manual = [{"source": "manual", "rank": None, "value": None, "scope": "我的观察池"}]
+    rows = []
+    for c in codes:
+        r = _row(c, manual, fm, tr.get(c), detail.get(c), turnover.get(c), life.get(c),
+                 {w: {} for w in GAIN_WINDOWS}, use_premium)
+        miss = list((r.get("data_status") or {}).get("missing") or [])
+        miss.insert(0, "不在当天的人气核心池里，只因在你的观察池里列出来")
+        r["data_status"] = {"missing": miss}
+        rows.append(r)
+    return rows, compute_events(d, codes, fm, tr, tr_prev, detail, life)
 
 
 def _row(code, srcs, fm, t, det, tv, lc, gain_ranks, use_premium) -> dict:

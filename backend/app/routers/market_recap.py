@@ -274,21 +274,21 @@ def popular_cores(date_: date = Query(..., alias="date"), db: Session = Depends(
     items = list(res["items"])
     have = {i["stock_code"] for i in items}
     extra = [c for c in watched if c not in have]
+    events_all = list(res["events"])
     if extra:
-        f = ctx_svc.stock_facts(db, extra, date_)
-        for c in extra:
-            items.append({"stock_code": c, "stock_name": watched[c].stock_name or (f.get(c) or {}).get("name"),
-                          "board": pc.board_of(c), "selection_sources": [{"source": "manual", "rank": None,
-                                                                           "value": None, "scope": "我的观察池"}],
-                          "pct_change_5d": (f.get(c) or {}).get("pct_5d"), "pct_change_20d": (f.get(c) or {}).get("pct_20d"),
-                          "data_status": {"missing": ["不在当天的人气核心池里，只有基础行情；活跃事件只对池内成员计算"]}})
+        # 只因在观察池才列出来的：补上跟池内成员同一套字段（当前状态、涨停次数……）和活跃事件（2026-12-01）
+        rows, extra_events = pc.outside_rows(db, date_, extra, _cal(db, need=date_), _latest_snapshot_date(db))
+        for r in rows:
+            r["stock_name"] = r.get("stock_name") or watched[r["stock_code"]].stock_name
+        items.extend(rows)
+        events_all.extend(extra_events)
     rel_n: dict = {}
     # 关联股只数只算在观察池里的（2026-11-30，跟高标关联研究同一口径）
     for r in store.relations_for(db, user, [i["stock_code"] for i in items], related_in=list(watched)):
         rel_n.setdefault(r.leader_code, set()).add(r.related_code)
-    ev_codes = {e["leader_code"] for e in res["events"]}
+    ev_codes = {e["leader_code"] for e in events_all}
     events_by: dict = {}
-    for e in res["events"]:
+    for e in events_all:
         events_by.setdefault(e["leader_code"], []).append(e["event_type"])
     for i in items:
         i["watched"] = i["stock_code"] in watched
