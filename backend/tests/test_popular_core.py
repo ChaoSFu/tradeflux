@@ -138,6 +138,44 @@ class TestEvents:
         assert "lifecycle_restart" in {s["source"] for s in r["items"]["002086"]["selection_sources"]}
 
 
+class TestStrongState:
+    """core_v2（2026-12-01 用户定）：高标池里处在连板中 / 刚断板 / 修复中 / 穿越成功的全部召回，不看排行。"""
+
+    @staticmethod
+    def _life(states):
+        return lambda db, d: {c: SimpleNamespace(code=c, name=f"股{c}", transitioned_today=False,
+                                                 previous_lifecycle_state=st, lifecycle_state=st)
+                              for c, st in states.items()}
+
+    def test_强势四态全部召回_其他状态不召回(self, db, monkeypatch):
+        for c in ("000001", "000002", "000003", "000004", "000005", "000006"):
+            _snap(db, _stock(db, c), D2)
+        db.commit()
+        monkeypatch.setattr(pc, "_lifecycle", self._life({
+            "000001": "STREAKING", "000002": "BROKEN", "000003": "REPAIRING", "000004": "CROSS_SUCCESS",
+            "000005": "CROSS_WEAKENING", "000006": "UNKNOWN"}))
+        r = pc.compute(db, D2, CAL)
+        strong = {c: [s for s in it["selection_sources"] if s["source"] == "strong_state"]
+                  for c, it in r["items"].items()}
+        assert {c for c, s in strong.items() if s} == {"000001", "000002", "000003", "000004"}
+        assert strong["000004"][0]["value"] == "CROSS_SUCCESS"
+        assert r["sources"]["strong_state"]["n"] == 4 and r["rule_version"] == "core_v2"
+        assert r["items"]["000003"]["lifecycle_state"] == "REPAIRING"
+
+    def test_观察池里没被召回的票_补当前状态和事件(self, db, monkeypatch):
+        """原来只给区间涨幅：当前状态「—」、事件为空，而强势股概览里明明有它的状态。"""
+        st = _stock(db, "002086", name="东方海洋")
+        _snap(db, st, D1, is_limit_up=True, board_count=3, board_count_60d=5)
+        _snap(db, st, D2, is_limit_up=False, board_count=0, board_count_60d=5, limit_up_days_10d=4, pct_change=-3.0)
+        db.commit()
+        monkeypatch.setattr(pc, "_lifecycle", self._life({"002086": "CROSS_WEAKENING"}))
+        rows, events = pc.outside_rows(db, D2, ["002086"], CAL, latest_snapshot_date=D2)
+        assert rows[0]["lifecycle_state"] == "CROSS_WEAKENING" and rows[0]["limit_up_days_10d"] == 4
+        assert rows[0]["selection_sources"][0]["source"] == "manual"
+        assert "只因在你的观察池里" in rows[0]["data_status"]["missing"][0]
+        assert any(e["event_type"] == "streak_break" for e in events)
+
+
 class TestFreeze:
     def test_冻结是覆盖_读的是冻结那份(self, db):
         st = _stock(db, "002086", limit_up_next_avg_pct=4.2, limit_up_next_samples=12)

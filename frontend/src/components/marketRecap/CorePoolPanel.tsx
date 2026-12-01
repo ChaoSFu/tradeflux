@@ -39,6 +39,8 @@ export function sourceTag(s: CoreSource, labels: Record<string, string>): string
   if (s.source === 'turnover_repeat') return `成交额 5 日上榜 ${s.value} 次`
   if (s.source === 'lifecycle_restart') return RESTART_ZH[String(s.value)] ?? '生命周期重启'
   if (s.source === 'manual') return '我的观察'
+  // core_v2（2026-12-01）：高标池里处在强势四态的全部召回，标签写出是哪一态
+  if (s.source === 'strong_state') return `强势状态·${LIFECYCLE_ZH[String(s.value)] ?? s.value}`
   if (s.source.startsWith('lu_')) return `${l} ${s.value} 次·第${s.rank}`
   if (s.source === 'board') return `连板 ${s.value} 板·第${s.rank}`
   if (s.source === 'high_board') return `60日高板 ${s.value} 板·第${s.rank}`
