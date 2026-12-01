@@ -151,6 +151,7 @@ class StepLogger:
             from app.services import api_call_counter
             for ln in api_call_counter.lines():
                 self._log(ln)
+            self._log(api_call_counter.json_line("日更"))      # scripts/api_health.py 统计用
             from app.services import prompt_api
             t = prompt_api.task_status()
             if t:

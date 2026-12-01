@@ -252,6 +252,20 @@ def _run_daily_update() -> None:
     _run_with_retry(attempt=1)
 
 
+def _web_api_stats() -> None:
+    """
+    网站进程这一小时的外部接口调用（2026-12-01）：有调用才打，打完清零，进 journal（uvicorn 的 stdout）。
+    给人看的几行 + 一行 [api-stats]，scripts/api_health.py 统计时用 `--journal` 读它。
+    """
+    from app.services import api_call_counter
+    st = api_call_counter.take()
+    if not st:
+        return
+    for ln in api_call_counter.lines(prefix="[网站] ", st=st):
+        print(ln, flush=True)
+    print(api_call_counter.json_line("网站（近 1 小时）", st=st), flush=True)
+
+
 def _run_weekly_full_board_sync() -> None:
     """
     板块全量同步（周度兜底任务）：核对全部跟踪股票的板块归属（个股→板块
@@ -396,6 +410,16 @@ def create_scheduler() -> BackgroundScheduler:
         name="板块全量同步（周度兜底）",
         replace_existing=True,
         misfire_grace_time=3600 * 6,  # 错过 6 小时内仍可补跑（非关键路径，宽松些）
+    )
+    # 网站进程的外部接口调用汇总（2026-12-01）：每小时整点打一次
+    scheduler.add_job(
+        _web_api_stats,
+        trigger=CronTrigger(minute=0, timezone="Asia/Shanghai"),
+        max_instances=1,
+        id="web_api_stats",
+        name="网站进程外部接口调用汇总（每小时）",
+        replace_existing=True,
+        misfire_grace_time=600,
     )
     # 数据体检（周度兜底）：只读，平时每次日更之后已经体检过
     scheduler.add_job(

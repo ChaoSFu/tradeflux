@@ -19,6 +19,11 @@ async def lifespan(app: FastAPI):
     from .services.pre_trade_check_service import setup_file_log
     setup_file_log()
 
+    # 外部接口调用计数（2026-12-01）：网站进程里的请求（盘中跟踪、买入识别 / 检查、页面按钮）原来完全看不见。
+    # 每小时整点由调度器往 journal 打一次汇总并清零，见 scheduler._web_api_stats
+    from .services import api_call_counter
+    api_call_counter.install()
+
     # 启动内置调度器（与服务同生同死，重启自动清旧启动新）
     from .scheduler import create_scheduler
     _scheduler = create_scheduler()
