@@ -175,6 +175,21 @@ def _write_log_file(target_date: date, message: str) -> None:
         pass
 
 
+def _append_log_line(target_date: date, line: str) -> None:
+    """
+    手动日更的每一行输出写进当日日志文件（2026-12-01）：带时间、前缀 [UI]，跟定时日更的 [SCHED] 一个格式。
+    原来只进页面上的滚动窗口，`[fetcher] … 失败` 这类报错行在文件里找不到，统计接口失败时手动那几趟是空白。
+    """
+    try:
+        backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        log_path = os.path.join(backend_dir, "logs", f"daily_update_{target_date.isoformat()}.log")
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] [UI] {line}\n")
+    except Exception:  # noqa: BLE001 —— 写日志失败不能拦住更新
+        pass
+
+
 def _sh_now() -> datetime:
     from ..services.eastmoney_fetcher import SH_TZ
     return datetime.now(SH_TZ)
@@ -250,8 +265,11 @@ def _capture_update(target_date: date, skip_boards: bool, source: str = "manual"
         # 顺带一个好处：以前 redirect_stdout 要等跑完才 flush 一次，现在是逐行
         # 回调，UI 能看到实时进度
         from ..services.daily_update_runner import run_daily_update_subprocess
-        result = run_daily_update_subprocess(
-            target_date, skip_boards=skip_boards, on_line=lambda ln: _flush(ln + "\n"))
+        def _on_line(ln: str) -> None:
+            _flush(ln + "\n")
+            _append_log_line(target_date, ln)
+
+        result = run_daily_update_subprocess(target_date, skip_boards=skip_boards, on_line=_on_line)
 
         degraded = bool(result and result.get("degraded"))
         warnings = list((result or {}).get("warnings") or [])

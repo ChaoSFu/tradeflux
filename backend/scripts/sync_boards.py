@@ -737,11 +737,17 @@ if __name__ == "__main__":
         def write(self, s): [f.write(s) for f in self.files]
         def flush(self): [f.flush() for f in self.files]
 
+    # 外部接口调用计数（2026-12-01）：跟日更同一份，结尾打给人看的几行 + 一行 [api-stats] 给 scripts/api_health.py
+    from app.services import api_call_counter
+    api_call_counter.install()
     with open(log_path, "a", encoding="utf-8") as lf:
         orig = _sys.stdout
         _sys.stdout = _Tee(orig, lf)
         try:
             run_sync_boards(meta_only=args.meta_only, stocks_only=args.stocks_only)
         finally:
+            for ln in api_call_counter.lines(prefix="[板块同步] "):
+                print(ln)
+            print(api_call_counter.json_line("板块行情同步" if args.meta_only else "板块全量同步"))
             _sys.stdout = orig
     print(f"[日志已写入 {log_path}]")

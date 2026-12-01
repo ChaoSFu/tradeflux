@@ -145,6 +145,7 @@ def main() -> int:
     finally:
         for ln in api_call_counter.lines(prefix="[补数] "):
             _log(ln)
+        _log(api_call_counter.json_line("大市值补数"))
         db.close()
         fcntl.flock(fd, fcntl.LOCK_UN)
         fd.close()

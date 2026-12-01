@@ -79,6 +79,7 @@ def main() -> int:
     finally:
         for ln in api_call_counter.lines(prefix="[修复] "):
             _log(ln)
+        _log(api_call_counter.json_line("大市值修复"))
         db.close()
 
 
