@@ -61,6 +61,13 @@ class PromptError(RuntimeError):
     """选股接口这次没拿全（请求失败、分页中断）。调用方按「不可用」处理，绝不当成部分结果用。"""
 
 
+class PromptUnavailable(PromptError):
+    """
+    本次任务里选股接口连续超时、已判定这趟不通，这一问**没有发出去**（2026-12-01 加）。同样是 PromptError 的
+    子类，调用方照「没拿到」走兜底。
+    """
+
+
 class PromptBudgetExceeded(PromptError):
     """
     本次任务的选股请求已用满上限，这一问**没有发出去**。是 PromptError 的子类：所有调用方本来就把
@@ -76,6 +83,9 @@ class PromptBudgetExceeded(PromptError):
 # 必需的查询（强势池、涨跌停、当天那根）排在每趟任务的最前面，超额先挡掉的是排在后面的。
 
 TASK_LIMIT = 20
+# 同一趟任务里连续这么多次超时，就判定这趟选股接口不通（2026-12-01 用户定）：后面的选股请求直接走兜底，
+# 不再一个个等满超时。只在任务里生效——网站进程常驻，熔断了没有人来复位
+TIMEOUT_TRIP = 3
 
 _count_lock = threading.Lock()
 _calls_total = 0                    # 本进程累计发出的选股请求
@@ -86,7 +96,8 @@ def start_task(label: str, limit: int = TASK_LIMIT) -> None:
     """从这里起本进程的选股请求计入一次任务，满 limit 次之后的请求不发，抛 PromptBudgetExceeded。"""
     global _task
     with _count_lock:
-        _task = {"label": label, "limit": limit, "used": 0, "refused": []}
+        _task = {"label": label, "limit": limit, "used": 0, "refused": [],
+                 "timeouts": 0, "tripped": None, "skipped": 0}
 
 
 def finish_task() -> Optional[dict]:
@@ -100,6 +111,7 @@ def finish_task() -> Optional[dict]:
 def task_status() -> Optional[dict]:
     with _count_lock:
         return None if _task is None else {**_task, "refused": list(_task["refused"])}
+
 
 
 def task_left() -> Optional[int]:
@@ -125,12 +137,36 @@ def _take(keyword: str) -> None:
     global _calls_total
     with _count_lock:
         if _task is not None:
+            if _task["tripped"]:
+                # 熔断在额度之前判：没发出去的不占额度
+                _task["skipped"] += 1
+                raise PromptUnavailable(f"本次{_task['label']}选股接口已判定不通（{_task['tripped']}），"
+                                        f"这一问没发出：{_brief(keyword)}")
             if _task["used"] >= _task["limit"]:
                 _task["refused"].append(_brief(keyword))
                 raise PromptBudgetExceeded(
                     f"本次{_task['label']}的选股 prompt 已用满 {_task['limit']} 次，这一问没发出：{_brief(keyword)}")
             _task["used"] += 1
         _calls_total += 1
+
+
+def _note_outcome(err: Optional[BaseException]) -> None:
+    """记一次请求的结果：超时累计连续次数，到 TIMEOUT_TRIP 熔断；成功或别的错误（502 之类）都把连续数清零。"""
+    if _task is None:
+        return
+    tripped_now = None
+    with _count_lock:
+        if _task is None:
+            return
+        if isinstance(err, httpx.TimeoutException):
+            _task["timeouts"] += 1
+            if _task["timeouts"] >= TIMEOUT_TRIP and not _task["tripped"]:
+                _task["tripped"] = f"连续 {_task['timeouts']} 次超时（{type(err).__name__}）"
+                tripped_now = _task["tripped"]
+        else:
+            _task["timeouts"] = 0
+    if tripped_now:
+        print(f"[prompt] ⚠️ 选股接口{tripped_now}，判定这趟不通：后面的选股请求不再发，直接走兜底", flush=True)
 
 
 # ── 节流 ────────────────────────────────────────────────────────────────────
@@ -193,7 +229,9 @@ def search(keyword: str, *, page_no: int = 1, page_size: int = PAGE_SIZE, xc_id:
         resp.raise_for_status()
         data = json_or_explain(resp, "东财选股 ")
     except Exception as e:  # noqa: BLE001
+        _note_outcome(e)
         raise PromptError(f"选股接口第 {page_no} 页失败（{type(e).__name__}: {str(e)[:120]}）") from e
+    _note_outcome(None)
     return (data.get("data") or {}).get("result") or {}
 
 
