@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Search, Star } from 'lucide-react'
 import { addWatch, fetchActivations, fetchPopularCores, type CoreSource, type PopularCore } from '@/api/marketRecap'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
-import { LIFECYCLE_ZH } from '@/lib/lifecycle'
+import { LIFECYCLE_ZH, STATE_ORDER } from '@/lib/lifecycle'
 import { cn } from '@/utils/cn'
 import { Facts, NUM, StockLink, fmtPct, pctCls } from './shared'
 
@@ -20,8 +20,18 @@ const VIEWS = [['active', '今日活跃'], ['historical', '历史人气'], ['rep
 type View = typeof VIEWS[number][0]
 type SortKey = 'pct_change' | 'pct_change_5d' | 'pct_change_10d' | 'pct_change_20d' | 'pct_change_60d'
   | 'limit_up_days_10d' | 'limit_up_days_20d' | 'limit_up_days_60d' | 'current_board' | 'historical_max_board'
-  | 'amount' | 'limit_up_next_avg_pct' | 'relations'
+  | 'amount' | 'limit_up_next_avg_pct' | 'relations' | 'lifecycle'
 const RESTART_ZH: Record<string, string> = { repair_start: '修复启动', repair_confirm: '修复确认' }
+
+/**
+ * 「当前状态」排序（2026-12-01 用户提）：按生命周期推进方向（STATE_ORDER），点一次 连板中 → 刚断板 → 修复中 →
+ * 穿越成功 → 成功后走弱 → 修复失败 → 周期结束，再点一次倒过来；没有状态（—）的始终排最后
+ */
+function sortValue(r: PopularCore, k: SortKey): number | null {
+  if (k !== 'lifecycle') return (r[k] as number | null | undefined) ?? null
+  const i = r.lifecycle_state ? STATE_ORDER.indexOf(r.lifecycle_state as typeof STATE_ORDER[number]) : -1
+  return i < 0 ? null : STATE_ORDER.length - i
+}
 
 /** 一条辨识度依据 → 一个客观标签。只写它实际满足的那条，不合成分数 */
 export function sourceTag(s: CoreSource, labels: Record<string, string>): string {
@@ -63,8 +73,8 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
     const rows = items.filter((i) => i.views.includes(view) && (board === 'all' || i.board === board)
       && (!evType || i.events.includes(evType))
       && (!q || i.stock_code.includes(q) || (i.stock_name ?? '').includes(q) || (i.sector ?? '').includes(q)))
-    const has = rows.filter((r) => r[sort.key] != null), none = rows.filter((r) => r[sort.key] == null)
-    has.sort((a, b) => sort.dir * (((a[sort.key] as number) ?? 0) - ((b[sort.key] as number) ?? 0)))
+    const has = rows.filter((r) => sortValue(r, sort.key) != null), none = rows.filter((r) => sortValue(r, sort.key) == null)
+    has.sort((a, b) => sort.dir * ((sortValue(a, sort.key) ?? 0) - (sortValue(b, sort.key) ?? 0)))
     return [...has, ...none]
   }, [items, view, board, evType, q, sort])
 
@@ -78,8 +88,8 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
     try { await addWatch({ code: c.stock_code, date, name: c.stock_name }); qc.invalidateQueries({ queryKey: ['recap-cores', date] }); onPoolChanged() }
     finally { setBusy(null) }
   }
-  const Th = ({ k, label, title }: { k: SortKey; label: string; title?: string }) => (
-    <th className="px-2 py-1 text-right font-medium whitespace-nowrap" title={title}>
+  const Th = ({ k, label, title, left }: { k: SortKey; label: string; title?: string; left?: boolean }) => (
+    <th className={cn('px-2 py-1 font-medium whitespace-nowrap', left ? 'text-left' : 'text-right')} title={title}>
       <button onClick={() => setSort((s) => ({ key: k, dir: s.key === k ? (s.dir === -1 ? 1 : -1) : -1 }))}
               className={cn(sort.key === k ? 'text-accent' : 'hover:text-text-secondary')}>
         {label}{sort.key === k ? (sort.dir === -1 ? '↓' : '↑') : ''}
@@ -161,7 +171,8 @@ export function CorePoolPanel({ date, onResearch, onPoolChanged }: {
             <tr className="text-text-muted border-b border-bg-border">
               <th className="px-2 py-1 text-left font-medium">股票</th>
               <th className="px-2 py-1 text-left font-medium" title="凭什么进池（历史辨识度）">辨识度依据</th>
-              <th className="px-2 py-1 text-left font-medium" title="生命周期（当前结构）——跟辨识度依据分开看">当前状态</th>
+              <Th k="lifecycle" label="当前状态" left
+                  title="生命周期（当前结构）——跟辨识度依据分开看。点击按生命周期推进方向排：连板中 → 刚断板 → 修复中 → 穿越成功 → 成功后走弱 → 修复失败 → 周期结束；再点倒过来" />
               <th className="px-2 py-1 text-left font-medium">今日事件</th>
               <Th k="pct_change" label="今日" />
               <Th k="pct_change_5d" label="5D" />
