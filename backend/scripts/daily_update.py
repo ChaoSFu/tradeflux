@@ -156,7 +156,9 @@ class StepLogger:
             if t:
                 self._log(f"  选股 prompt：本次{t['label']}用 {t['used']}/{t['limit']} 次"
                           + (f"；⚠️ {len(t['refused'])} 问超出上限没发出：{'；'.join(t['refused'][:5])}"
-                             if t["refused"] else ""))
+                             if t["refused"] else "")
+                          + (f"；⚠️ {t['tripped']}后熔断，{t['skipped']} 问没发出（走了兜底）"
+                             if t.get("tripped") else ""))
         except Exception:  # noqa: BLE001 —— 计数只是看板，不能拦住日志收尾
             pass
         self._log(f"  总耗时: {total:.1f}s  完成于 {datetime.now().strftime('%H:%M:%S')}")
@@ -2732,6 +2734,9 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
         if _pt and _pt["refused"]:
             api_warnings.append(f"选股 prompt 超出本次上限 {_pt['limit']} 次，{len(_pt['refused'])} 问没发出"
                                 f"（{'；'.join(_pt['refused'][:3])}），相关数据走了兜底或这趟缺")
+        if _pt and _pt.get("tripped"):
+            api_warnings.append(f"选股 prompt {_pt['tripped']}，这趟判定不通，之后 {_pt['skipped']} 问没发出、"
+                                f"走了兜底（强势池 / 涨跌停回退库里的）")
         log.summary()
 
     except Exception as e:

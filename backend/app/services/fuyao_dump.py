@@ -234,9 +234,17 @@ def _remote_size(url: str, timeout: int = 20) -> Optional[int]:
     return None
 
 
+#: 下载进度多久打一行（秒）。2026-12-01：生产 23:00 那一跑下载链接回了响应头、正文一个字节都没来，读超时 180 秒
+#: × 3 次，日志上近 10 分钟一行都没有，看着像卡死
+PROGRESS_EVERY = 30.0
+
+
 def _download_once(url: str, dest: Path, timeout: int) -> int:
     """
     下载一次并**校验完整性**。返回写入字节数；不完整则抛异常。
+
+    下载期间另起一个线程每 PROGRESS_EVERY 秒打一行「已下 X MB / 用时 Y 秒」：卡在一次读上时主线程
+    打不出东西，计时线程照样打，看得出是在动还是停住了。
 
     校验是必需的：S3 会在传输中途断开（2026-08-26 生产实测 "peer closed connection
     without sending complete message body (received 360820 bytes, expected 1077889)"）。
@@ -244,17 +252,40 @@ def _download_once(url: str, dest: Path, timeout: int) -> int:
     结束，那样落地的就是一个截断的 Parquet，pyarrow 解析时才炸，或者更糟：
     解析出一部分数据，我们拿半份行情去算涨停。所以字节数必须自己对。
     """
+    import threading
     written = 0
     expected = None
-    with httpx.Client(timeout=_timeouts(timeout), follow_redirects=True) as c:
-        with c.stream("GET", url) as resp:
-            resp.raise_for_status()
-            cl = resp.headers.get("content-length")
-            expected = int(cl) if cl and cl.isdigit() else None
-            with open(dest, "wb") as f:
-                for chunk in resp.iter_bytes(1 << 20):
-                    f.write(chunk)
-                    written += len(chunk)
+    t0 = time.time()
+    done = threading.Event()
+    state = {"last": 0, "stalled": 0.0}
+
+    def _tick():
+        while not done.wait(PROGRESS_EVERY):
+            mb = written / 1048576
+            moved = written > state["last"]
+            state["stalled"] = 0.0 if moved else state["stalled"] + PROGRESS_EVERY
+            state["last"] = written
+            total = f" / {expected / 1048576:.1f} MB" if expected else ""
+            print(f"  [fuyao] 下载打包数据：已下 {mb:.2f} MB{total}，用时 {time.time() - t0:.0f}s"
+                  + (f"，{state['stalled']:.0f} 秒没有新数据（读超时 {timeout} 秒）" if not moved else ""),
+                  flush=True)
+
+    print(f"  [fuyao] 下载打包数据…", flush=True)
+    ticker = threading.Thread(target=_tick, daemon=True)
+    ticker.start()
+    try:
+        with httpx.Client(timeout=_timeouts(timeout), follow_redirects=True) as c:
+            with c.stream("GET", url) as resp:
+                resp.raise_for_status()
+                cl = resp.headers.get("content-length")
+                expected = int(cl) if cl and cl.isdigit() else None
+                with open(dest, "wb") as f:
+                    for chunk in resp.iter_bytes(1 << 16):
+                        f.write(chunk)
+                        written += len(chunk)
+    finally:
+        done.set()
+    print(f"  [fuyao] 下载打包数据结束：{written / 1048576:.2f} MB，用时 {time.time() - t0:.1f}s", flush=True)
     if expected is not None and written != expected:
         raise FuyaoError(f"下载不完整：收到 {written} 字节，应为 {expected}")
     if written < 1024:
@@ -488,6 +519,7 @@ def daily_k_dump(api_key: str, kind: str = DUMP_KIND_10D,
     last_err: Optional[str] = None
     for attempt in range(retries + 1):
         try:
+            print(f"  [fuyao] 取打包数据 {kind}（第 {attempt + 1}/{retries + 1} 次）：要下载链接…", flush=True)
             url = _download_url(api_key, kind)   # 每次重新取，预签名链接只活5分钟
             if not url:
                 last_err = "接口没有返回下载链接"
@@ -523,6 +555,8 @@ def daily_k_dump(api_key: str, kind: str = DUMP_KIND_10D,
         except Exception as e:  # noqa: BLE001
             last_err = f"{type(e).__name__}: {str(e)[:120]}"
             _errs.append(f"第{attempt + 1}次: {last_err}")
+            print(f"  [fuyao] 第 {attempt + 1} 次没取到：{last_err}"
+                  + ("，1.5 秒后再试" if attempt < retries else "，不再试，看手上有没有旧缓存"), flush=True)
             # 429（fuyao 文档之外的限流码）也照常重试。039231c 曾以为"1.5 秒后
             # 必然还是 429"而改成直接放弃，那是读代码推出来的——生产日志里两次
             # 「第1次: code=429」之后都**没有**第2次的记录，1.5 秒后那一次过了。已撤回

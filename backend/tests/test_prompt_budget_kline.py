@@ -187,3 +187,102 @@ class TestFillGapsFromPrompt:
         rest, _, _ = du._fill_history_gaps_from_prompt(
             self._infos("B"), {"B": [bar(date(2026, 11, 20))]}, {}, D3, CAL, reserve=0, log=_Log())
         assert [i.code for i in rest] == ["B"] and len(calls) == 1, "失败一次就不再接着问"
+
+
+# ═══ ④ 连续超时熔断（2026-12-01）════════════════════════════════════════════
+
+class TestTimeoutBreaker:
+    """生产 12-01 23:00：三次选股请求都等满 15 秒超时。同一趟任务里连续 3 次超时就判定不通，后面直接走兜底。"""
+
+    def _post(self, monkeypatch, outcomes):
+        import httpx
+        sent = []
+
+        def post(*a, **k):
+            sent.append(1)
+            o = outcomes.pop(0)
+            if o == "timeout":
+                raise httpx.ReadTimeout("The read operation timed out")
+            if o == "502":
+                raise httpx.HTTPStatusError("502", request=None, response=None)
+            return _Resp()
+        monkeypatch.setattr(P.httpx, "post", post)
+        return sent
+
+    def test_连续3次超时就熔断_后面不发也不占额度(self, monkeypatch, capsys):
+        sent = self._post(monkeypatch, ["timeout"] * 3)
+        P.start_task("日更", limit=20)
+        for _ in range(3):
+            with pytest.raises(P.PromptError):
+                P.search("x")
+        with pytest.raises(P.PromptUnavailable):
+            P.search("股票代码是600001；最新价")
+        assert len(sent) == 3, "熔断之后那一问没发出去"
+        t = P.task_status()
+        assert t["tripped"].startswith("连续 3 次超时") and t["skipped"] == 1 and t["used"] == 3
+        assert "判定这趟不通" in capsys.readouterr().out
+
+    def test_成功或别的错误把连续数清零(self, monkeypatch):
+        self._post(monkeypatch, ["timeout", "timeout", "ok", "timeout", "502", "timeout", "timeout"])
+        P.start_task("日更", limit=20)
+        for _ in range(7):
+            try:
+                P.search("x")
+            except P.PromptError:
+                pass
+        assert P.task_status()["tripped"] is None
+
+    def test_没开任务不熔断(self, monkeypatch):
+        sent = self._post(monkeypatch, ["timeout"] * 5)
+        for _ in range(5):
+            with pytest.raises(P.PromptError):
+                P.search("x")
+        assert len(sent) == 5
+
+
+class TestDumpProgress:
+    """生产 12-01 23:00：下载链接回了响应头、正文一个字节都没来，近 10 分钟日志一行都没有。"""
+
+    def test_下载期间定时打进度_停住也看得出(self, monkeypatch, tmp_path, capsys):
+        import time as _t
+        from app.services import fuyao_dump as fd
+
+        class _Resp:
+            headers = {"content-length": str(3 * 65536)}
+
+            def raise_for_status(self):
+                pass
+
+            def iter_bytes(self, n):
+                yield b"x" * 65536
+                _t.sleep(0.35)               # 停住：这段时间里计时线程照样要打进度
+                yield b"x" * 65536
+                yield b"x" * 65536
+
+        class _Ctx:
+            def __enter__(self):
+                return _Resp()
+
+            def __exit__(self, *a):
+                return False
+
+        class _Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def stream(self, *a, **k):
+                return _Ctx()
+
+        monkeypatch.setattr(fd.httpx, "Client", _Client)
+        monkeypatch.setattr(fd, "PROGRESS_EVERY", 0.1)
+        n = fd._download_once("https://example.invalid/x", tmp_path / "x.parquet", timeout=180)
+        out = capsys.readouterr().out
+        assert n == 3 * 65536
+        assert "下载打包数据…" in out and "下载打包数据结束" in out
+        assert "秒没有新数据" in out, "停住的那段要说出来"
