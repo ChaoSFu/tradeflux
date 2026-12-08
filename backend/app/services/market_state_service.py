@@ -11,7 +11,7 @@ Outputs:
 """
 from sqlalchemy.orm import Session
 from datetime import date
-from typing import List
+from typing import Dict, List, Optional
 from ..models.stock import Stock, StockDailySnapshot
 from ..models.sector import Sector, StockSectorRelation
 from ..models.review import DailyReview
@@ -188,8 +188,40 @@ def get_strong_pool_limit_history(db: Session, days: int = 30) -> List[StrongPoo
     ]
 
 
-def get_profit_effect(db: Session, min_stocks: int = 3) -> ProfitEffectResponse:
-    """当日赚钱效应 — 强势股池整体 + 按前日状态分组 + 板块维度."""
+# 板块效应「未出局」要去掉的生命周期状态（2026-12-08 用户定）：周期结束、修复失败。
+# 其余（连板中、刚断板、修复中、穿越成功、成功后走弱）保留；判不出来的也保留，不悄悄藏掉
+SECTOR_SCOPE_EXCLUDED_STATES = ("FADED", "CROSS_FAILED")
+
+
+def _sector_scope_filter(db: Session, stocks: Dict[int, Stock], today_date: date,
+                         yesterday_date: Optional[date]) -> tuple:
+    """
+    「未出局」要去掉哪些票。返回 (去掉的 stock_id 集合, {状态: 只数}, 判不出来的只数)。
+
+    **按上一交易日收盘时的状态筛**，不按今天的：卡上的数字是今天的涨跌幅，按今天收盘后的状态筛，
+    今天大跌、刚转成修复失败的票会被剔掉，亏钱效应被系统性低估（2026-12-08 全筑股份：昨天刚断板，
+    今天 −9.19% 转修复失败）。跟「逐日赚钱效应 · 按生命周期」同一个口径。
+    昨天还不在高标池、今天新进来的，按今天的状态。
+    """
+    from .leader_cycle_effect_service import lifecycle_states_on
+    states = lifecycle_states_on(db, [d for d in (yesterday_date, today_date) if d])
+    prev = states.get(yesterday_date, {}) if yesterday_date else {}
+    cur = states.get(today_date, {})
+    excluded: set = set()
+    by_state: Dict[str, int] = {}
+    unknown = 0
+    for sid, s in stocks.items():
+        st = prev.get(s.code) or cur.get(s.code)
+        if st in SECTOR_SCOPE_EXCLUDED_STATES:
+            excluded.add(sid)
+            by_state[st] = by_state.get(st, 0) + 1
+        elif st is None or st in ("UNKNOWN", "NO_CYCLE"):
+            unknown += 1
+    return excluded, by_state, unknown
+
+
+def get_profit_effect(db: Session, min_stocks: int = 3, sector_scope: str = "all") -> ProfitEffectResponse:
+    """当日赚钱效应 — 强势股池整体 + 按前日状态分组 + 板块维度（sector_scope=active 时板块只算未出局的票）."""
 
     _empty = ProfitEffectResponse(
         date=date.today(),
@@ -353,6 +385,13 @@ def get_profit_effect(db: Session, min_stocks: int = 3) -> ProfitEffectResponse:
         for s in db.query(Sector).filter(Sector.is_watched == True).all()
     }
 
+    excluded_ids: set = set()
+    excluded_by_state: Dict[str, int] = {}
+    unknown = 0
+    if sector_scope == "active":
+        excluded_ids, excluded_by_state, unknown = _sector_scope_filter(
+            db, stock_map, today_date, yesterday_date)
+
     sector_effects: List[SectorProfitEffect] = []
     for sector_id, sids in sector_stock_ids.items():
         sector = all_sector_map.get(sector_id)
@@ -361,6 +400,8 @@ def get_profit_effect(db: Session, min_stocks: int = 3) -> ProfitEffectResponse:
         pcts: List[float] = []
         up, down, flat = 0, 0, 0
         for sid in sids:
+            if sid in excluded_ids:
+                continue
             snap = today_snaps.get(sid)
             if snap and snap.pct_change is not None:
                 p = snap.pct_change
@@ -398,4 +439,9 @@ def get_profit_effect(db: Session, min_stocks: int = 3) -> ProfitEffectResponse:
         overall_limit_down_count=all_ld,
         groups=groups,
         sectors=sector_effects,
+        sector_scope=sector_scope,
+        sector_scope_state_date=yesterday_date if sector_scope == "active" else None,
+        sector_scope_excluded=excluded_by_state,
+        sector_scope_unknown=unknown,
+        excluded_codes=sorted(stock_map[i].code for i in excluded_ids),
     )

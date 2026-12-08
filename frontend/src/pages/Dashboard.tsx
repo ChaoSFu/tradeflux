@@ -1,7 +1,7 @@
 import { Fragment, useState, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router-dom'
-import { fetchMarketState, fetchMarketHistory, fetchProfitEffect } from '@/api/marketState'
+import { fetchMarketState, fetchMarketHistory, fetchProfitEffect, fetchSectorProfitEffect } from '@/api/marketState'
 import { fetchStrongPool, fetchLifecycleEffect, fetchLifecycleEvidence, fetchLeaderCycle, fetchLimitMovesTrend } from '@/api/stocks'
 import type { EvidenceEvent, EvidenceCell } from '@/api/stocks'
 import { LIFECYCLE_ZH, STATE_ORDER } from '@/lib/lifecycle'
@@ -24,7 +24,7 @@ import { cn } from '@/utils/cn'
 import { TrendingUp, Zap, ChevronDown, ChevronUp, Activity } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type {
-  RiskLevel, ProfitEffectGroup, SectorProfitEffect, Stock, MarketHistoryPoint,
+  RiskLevel, ProfitEffectData, ProfitEffectGroup, SectorProfitEffect, SectorScope, Stock, MarketHistoryPoint,
 } from '@/types'
 import { useSectorTags, type SectorTagData } from '@/hooks/useSectorTags'
 import { useDragonStocks } from '@/hooks/useDragonStocks'
@@ -173,6 +173,65 @@ function SectorSortControl({ value, onChange }: { value: SectorSortKey; onChange
           onClick={() => onChange(o.key)}
           className={cn(
             'px-1.5 py-0.5 rounded text-xs transition-colors',
+            value === o.key ? 'bg-accent/15 text-accent font-medium' : 'text-text-muted hover:text-text-secondary',
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * 板块效应的成员范围（2026-12-08 用户提）：默认「未出局」——去掉周期结束、修复失败，
+ * 留下连板中 / 刚断板 / 修复中 / 穿越成功 / 成功后走弱。按**上一交易日收盘时**的状态筛，
+ * 今天大跌刚转修复失败的票还算在内（不然亏钱效应被低估）；今天新进高标池的按今天的状态。
+ *
+ * **不叫「强势+震荡」**：逐日状态分布那条白线叫这个名字，但不含成功后走弱——
+ * 两处同名不同口径，迟早被读混。
+ */
+const LS_SECTOR_SCOPE = 'tradeflux:sector_effect_scope'
+function readSectorScope(): SectorScope {
+  try {
+    return localStorage.getItem(LS_SECTOR_SCOPE) === 'all' ? 'all' : 'active'
+  } catch { return 'active' }
+}
+
+const SCOPE_OPTIONS: { key: SectorScope; label: string; title: string }[] = [
+  { key: 'active', label: '未出局', title: '去掉周期结束、修复失败（按上一交易日收盘时的生命周期状态）' },
+  { key: 'all', label: '全部', title: '强势池全部成员' },
+]
+
+/** 「未出局」筛掉了什么：卡片上方那一行小字，悬停看全 */
+function scopeNote(scope: SectorScope, data: ProfitEffectData | undefined): { short: string; full: string } {
+  if (scope === 'all') return { short: '成员：强势池全部', full: '板块成员 = 强势池全部' }
+  if (!data) return { short: '成员：未出局', full: '' }
+  const ex = data.sector_scope_excluded ?? {}
+  const parts = Object.entries(ex)
+    .sort((a, b) => (STATE_ORDER as string[]).indexOf(a[0]) - (STATE_ORDER as string[]).indexOf(b[0]))
+    .map(([k, n]) => `${LIFECYCLE_ZH[k] ?? k} ${n}`)
+  const day = data.sector_scope_state_date?.slice(5)
+  const unknown = data.sector_scope_unknown ?? 0
+  const short = `成员：未出局（去掉${parts.length ? parts.join('、') : ' 0 只'}）`
+  const full = [
+    `按 ${day ?? '上一交易日'} 收盘时的生命周期状态，去掉周期结束、修复失败；今天新进高标池的按今天的状态。`,
+    parts.length ? `这次去掉：${parts.join('、')} 只。` : '这次没有要去掉的票。',
+    unknown ? `另有 ${unknown} 只状态判不出来，照样算在内。` : '',
+  ].join('')
+  return { short, full }
+}
+
+function SectorScopeToggle({ value, onChange }: { value: SectorScope; onChange: (s: SectorScope) => void }) {
+  return (
+    <div className="flex items-center gap-0.5 rounded bg-bg-elevated/60 p-0.5">
+      {SCOPE_OPTIONS.map((o) => (
+        <button
+          key={o.key}
+          title={o.title}
+          onClick={() => onChange(o.key)}
+          className={cn(
+            'px-2 py-0.5 rounded text-xs transition-colors',
             value === o.key ? 'bg-accent/15 text-accent font-medium' : 'text-text-muted hover:text-text-secondary',
           )}
         >
@@ -935,6 +994,19 @@ export default function Dashboard() {
     queryKey: ['profit-effect'],
     queryFn: fetchProfitEffect,
   })
+  // 板块效应的成员范围：默认未出局，浏览器记住上次选的（2026-12-08）
+  const [sectorScope, setSectorScopeState] = useState<SectorScope>(readSectorScope)
+  const setSectorScope = (s: SectorScope) => {
+    setSectorScopeState(s)
+    try { localStorage.setItem(LS_SECTOR_SCOPE, s) } catch { /* 存不了就只管这一次 */ }
+  }
+  // 「全部」直接用上面那份（同一个接口不带范围）；「未出局」另取一次，只有板块那部分不一样
+  const peActive = useQuery({
+    queryKey: ['profit-effect', 'sector-scope', 'active'],
+    queryFn: () => fetchSectorProfitEffect('active'),
+    enabled: sectorScope === 'active',
+  })
+  const sectorPe = sectorScope === 'active' ? peActive.data : pe
   // Reuse same cache key as SectorPool — no extra network request when user visited SectorPool first
   const { data: poolData } = useQuery({
     queryKey: ['strong-pool-all-for-sector'],
@@ -944,10 +1016,15 @@ export default function Dashboard() {
   const allStocks: Stock[] = (poolData as any)?.items ?? []
 
   // sector name → SectorGroup (for expanding a clicked row)
+  // 「未出局」时展开的列表也去掉同一批票——不然卡上写 3 只、点开是 5 只
+  const excludedCodes = useMemo(
+    () => new Set(sectorScope === 'active' ? peActive.data?.excluded_codes ?? [] : []),
+    [sectorScope, peActive.data],
+  )
   const sectorGroupMap = useMemo(() => {
-    const groups = buildSectorGroups(allStocks)
+    const groups = buildSectorGroups(excludedCodes.size ? allStocks.filter((s) => !excludedCodes.has(s.code)) : allStocks)
     return new Map(groups.map((g) => [g.name, g]))
-  }, [allStocks])
+  }, [allStocks, excludedCodes])
 
   const { byCode: sectorTagsByCode, byName: sectorTagsByName } = useSectorTags()
 
@@ -1128,12 +1205,24 @@ export default function Dashboard() {
 
               {/* ── 板块赚钱 / 亏钱效应（并列） ── */}
               {pe.sectors.length > 0 && (() => {
-                const profitSectors = pe.sectors.filter((s: SectorProfitEffect) => s.avg_pct >= 0)
-                const lossSectors = pe.sectors.filter((s: SectorProfitEffect) => s.avg_pct < 0)
+                const secs = sectorPe?.sectors ?? []
+                const profitSectors = secs.filter((s: SectorProfitEffect) => s.avg_pct >= 0)
+                const lossSectors = secs.filter((s: SectorProfitEffect) => s.avg_pct < 0)
                 const expandedGroup = expandedSector ? sectorGroupMap.get(expandedSector) : null
+                const note = scopeNote(sectorScope, sectorPe)
 
                 return (
                   <>
+                    {/* 成员范围：两张卡共用一个开关（总龙头那两张不受影响） */}
+                    <div className="flex items-center justify-end gap-2 flex-wrap -mb-2">
+                      <span className="text-[11px] text-text-muted" title={note.full || undefined}>{note.short}</span>
+                      <SectorScopeToggle value={sectorScope} onChange={setSectorScope} />
+                    </div>
+                    {sectorScope === 'active' && peActive.isError ? (
+                      <div className="card p-4 text-center text-warn text-xs">「未出局」范围取数失败，可切到「全部」</div>
+                    ) : !sectorPe ? (
+                      <LoadingSpinner />
+                    ) : (
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                       <SectorEffectCard
                         title="板块赚钱效应"
@@ -1154,6 +1243,7 @@ export default function Dashboard() {
                         emptyText="暂无下跌板块"
                       />
                     </div>
+                    )}
 
                     {/* ── 展开的板块详情 ── */}
                     {expandedGroup && (
