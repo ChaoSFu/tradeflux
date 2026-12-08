@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 from datetime import date
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 
 # ─── Profit Effect ────────────────────────────────────────────────────────────
@@ -36,6 +36,13 @@ class ProfitEffectResponse(BaseModel):
     overall_limit_down_count: int
     groups: List[ProfitEffectGroup]
     sectors: List[SectorProfitEffect]
+    # 板块维度的成员范围（2026-12-08）：all = 强势池全部；active = 「未出局」，去掉周期结束、修复失败。
+    # **只影响 sectors**，上面的整体统计和分组照旧按全部强势池算
+    sector_scope: str = "all"
+    sector_scope_state_date: Optional[date] = None   # 按哪天收盘时的生命周期状态筛（上一交易日）
+    sector_scope_excluded: Dict[str, int] = {}       # 筛掉的：{状态: 只数}
+    sector_scope_unknown: int = 0                    # 状态判不出来、照样保留的只数
+    excluded_codes: List[str] = []                   # 筛掉的代码：前端展开板块时同样不显示
 
 
 class DragonLeader(BaseModel):

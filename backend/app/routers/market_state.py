@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Query
+from typing import Literal
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..schemas.market_state import MarketStateResponse, MarketHistoryPoint, ProfitEffectResponse, StrongPoolLimitPoint
@@ -34,6 +35,8 @@ def strong_pool_limits(
 @router.get("/profit-effect", response_model=ProfitEffectResponse)
 def profit_effect(
     min_stocks: int = Query(3, ge=1, description="最少强势股数量（与板块强势分布过滤一致）"),
+    sector_scope: Literal["all", "active"] = Query(
+        "all", description="板块维度的成员范围：all=强势池全部；active=未出局（去掉周期结束、修复失败，按上一交易日状态）"),
     db: Session = Depends(get_db),
 ):
-    return get_profit_effect(db, min_stocks=min_stocks)
+    return get_profit_effect(db, min_stocks=min_stocks, sector_scope=sector_scope)

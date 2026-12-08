@@ -108,6 +108,44 @@ def _states_by_date(snaps_by_code: Dict[str, list], days: List[date],
     return out
 
 
+def lifecycle_states_on(db: Session, days: List[date]) -> Dict[date, Dict[str, str]]:
+    """
+    {日期: {代码: 状态}}——给别的页面按生命周期筛票用（2026-12-08 起：强势股概览的板块效应「未出局」）。
+
+    跟 compute_effect、/leader-cycle 同一套 replay：只认当天在高标池（那天有快照行）的票，
+    当天判不出来用最近一次有效状态。加载行的下界取法跟 compute_effect 一样（窗口内各行最早的
+    cycle_start_date，扩到不动点）——某天的状态只取决于它所在那个周期的行。
+    """
+    days = sorted({d for d in days if d})
+    if not days:
+        return {}
+    hi = days[-1]
+    lower = days[0]
+    for _ in range(10):
+        _min_cycle = (db.query(sqlfunc.min(LeaderCycleSnapshot.cycle_start_date))
+                      .filter(LeaderCycleSnapshot.date >= lower,
+                              LeaderCycleSnapshot.date <= hi).scalar())
+        if not _min_cycle or _min_cycle >= lower:
+            break
+        lower = _min_cycle
+    rows = (db.query(LeaderCycleSnapshot)
+            .filter(LeaderCycleSnapshot.date >= lower, LeaderCycleSnapshot.date <= hi).all())
+    if not rows:
+        return {d: {} for d in days}
+    snaps: Dict[str, list] = defaultdict(list)
+    members: Dict[date, set] = defaultdict(set)
+    for r in rows:
+        snaps[r.stock_code].append(r)
+        members[r.date].add(r.stock_code)
+    cal = [d for d in (get_trading_days(db, need_through=hi) or []) if d <= hi]
+    if not cal:
+        # 没日历状态机推不动（判不了相邻交易日）——全当判不出来，不硬算
+        return {d: {} for d in days}
+    from .suspension_service import load_suspensions_by_code
+    susp = load_suspensions_by_code(db, list(snaps), since=cal[0])
+    return _states_by_date(snaps, days, cal, susp, members=members)
+
+
 def compute_effect(db: Session, trade_date: Optional[date] = None,
                    history_days: int = 60) -> dict:
     """

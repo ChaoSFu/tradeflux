@@ -418,7 +418,19 @@ export interface ProfitEffectData {
   overall_limit_down_count: number
   groups: ProfitEffectGroup[]
   sectors: SectorProfitEffect[]
+  /** 板块维度的成员范围（2026-12-08）：all=强势池全部；active=未出局（去掉周期结束、修复失败）。只影响 sectors */
+  sector_scope?: SectorScope
+  /** 按哪天收盘时的生命周期状态筛（上一交易日） */
+  sector_scope_state_date?: string | null
+  /** 筛掉的：{状态: 只数} */
+  sector_scope_excluded?: Record<string, number>
+  /** 状态判不出来、照样保留的只数 */
+  sector_scope_unknown?: number
+  /** 筛掉的代码：展开板块时同样不显示 */
+  excluded_codes?: string[]
 }
+
+export type SectorScope = 'all' | 'active'
 
 // ─── Market Effect（每日赚钱效应 / 亏钱效应，精简 MVP）────────────────────────
 

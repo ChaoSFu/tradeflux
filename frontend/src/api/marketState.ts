@@ -1,5 +1,5 @@
 import client from './client'
-import type { MarketState, MarketHistoryPoint, ProfitEffectData, StrongPoolLimitPoint } from '@/types'
+import type { MarketState, MarketHistoryPoint, ProfitEffectData, SectorScope, StrongPoolLimitPoint } from '@/types'
 
 export const fetchMarketState = () =>
   client.get<MarketState>('/market-state').then((r) => r.data)
@@ -23,5 +23,16 @@ export const fetchProfitEffect = () =>
   client
     .get<ProfitEffectData>('/market-state/profit-effect', {
       params: { min_stocks: getSectorMinStocks() },
+    })
+    .then((r) => r.data)
+
+/**
+ * 强势股概览的板块赚钱 / 亏钱效应（2026-12-08）：sector_scope=active 时板块只算未出局的票。
+ * 跟 fetchProfitEffect 分开：那个被直接当 queryFn 用，加参数会把 react-query 的 context 当成范围传进来
+ */
+export const fetchSectorProfitEffect = (scope: SectorScope) =>
+  client
+    .get<ProfitEffectData>('/market-state/profit-effect', {
+      params: { min_stocks: getSectorMinStocks(), sector_scope: scope },
     })
     .then((r) => r.data)
