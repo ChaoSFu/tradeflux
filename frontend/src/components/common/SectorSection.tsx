@@ -11,43 +11,37 @@ import { SectorRankTags, LeaderTag, RegulatoryTag, YesterdayLimitTag, SevereTarg
 import { useLeaderUniverseMaxes, getLeaderTags } from '@/hooks/useLeaderUniverseMaxes'
 import { useRegulatoryStatus } from '@/hooks/useRegulatoryStatus'
 import { useSevereTargets } from '@/hooks/useSevereTargets'
+import { useLifecycleStates } from '@/hooks/useLifecycleStates'
+import { STOCK_GROUP_META, STOCK_GROUP_ORDER, stockGroupKey, stockGroupRank, type StockGroupKey } from '@/lib/lifecycle'
+import { StockGroupTag } from '@/components/common/StockGroupTag'
 
 // ─── Group helpers ────────────────────────────────────────────────────────────
+/**
+ * 分组 = 生命周期（规则和颜色在 lib/lifecycle，跟强势股池页同一份）。
+ *
+ * 2026-12-08 换掉 涨停 / 震荡 / 走弱 / 破位 / 跌停龙头 —— 那五组按 `Stock.phase`
+ * （收盘价在哪条均线下面的单日快照）+ 今天涨跌停分，说不出结构走到哪一步。
+ */
+const EMPTY_LIFE = new Map<string, string>()
 
-export type GroupKey = 'oscillating' | 'limit_up' | 'weakening' | 'broken' | 'limit_down'
-
-export const GROUP_META: Record<GroupKey, { label: string; color: string; bg: string }> = {
-  limit_up:    { label: '涨停龙头', color: '#FF4560', bg: 'rgba(255,69,96,0.12)'   },
-  oscillating: { label: '震荡龙头', color: '#4F9CF9', bg: 'rgba(79,156,249,0.12)'  },
-  // 亏钱效应（走弱/破位/跌停）统一用绿色（A股惯例 跌=绿）
-  weakening:   { label: '走弱龙头', color: '#34D399', bg: 'rgba(52,211,153,0.10)'  },
-  broken:      { label: '破位龙头', color: '#26C281', bg: 'rgba(38,194,129,0.10)'  },
-  limit_down:  { label: '跌停龙头', color: '#26C281', bg: 'rgba(38,194,129,0.10)'  },
-}
-
-export const GROUP_ORDER: GroupKey[] = ['limit_up', 'oscillating', 'weakening', 'broken', 'limit_down']
-const GROUP_RANK: Record<GroupKey, number> = Object.fromEntries(
-  GROUP_ORDER.map((k, i) => [k, i])
-) as Record<GroupKey, number>
-
-export function getGroup(stock: Stock): GroupKey {
-  if (stock.today_is_limit_up) return 'limit_up'
-  if (stock.today_is_limit_down) return 'limit_down'
-  if (stock.phase === 'broken') return 'broken'
-  if (stock.phase === 'weakening') return 'weakening'
-  return 'oscillating'
-}
-
-export function sortByGroup(stocks: Stock[], pinned: GroupKey | null): Stock[] {
+/**
+ * 默认顺序（没点列头时）：生命周期推进顺序 → 连续连板 → 今日涨幅；点了分布标签的那组置顶。
+ * **不再拿龙头分排**（自造的黑箱分数），所以 ★ 也跟着这个顺序走。
+ */
+export function sortByLifecycle(stocks: Stock[], life: Map<string, string>,
+                                pinned: StockGroupKey | null = null): Stock[] {
+  const g = new Map(stocks.map((s) => [s.id, stockGroupKey(s, life)]))
   return [...stocks].sort((a, b) => {
-    const ga = getGroup(a), gb = getGroup(b)
+    const ga = g.get(a.id)!, gb = g.get(b.id)!
     if (pinned) {
       if (ga === pinned && gb !== pinned) return -1
       if (gb === pinned && ga !== pinned) return  1
     }
-    const rankDiff = GROUP_RANK[ga] - GROUP_RANK[gb]
+    const rankDiff = stockGroupRank(ga) - stockGroupRank(gb)
     if (rankDiff !== 0) return rankDiff
-    return b.leader_score - a.leader_score
+    const boardDiff = (b.today_board_count ?? 0) - (a.today_board_count ?? 0)
+    if (boardDiff !== 0) return boardDiff
+    return (b.today_pct_change ?? -999) - (a.today_pct_change ?? -999)
   })
 }
 
@@ -57,18 +51,6 @@ export function getSectorAvgPct(stocks: Stock[]): number {
     .filter((v): v is number => v != null)
   if (!vals.length) return 0
   return vals.reduce((a, b) => a + b, 0) / vals.length
-}
-
-export function GroupTag({ group }: { group: GroupKey }) {
-  const { label, color, bg } = GROUP_META[group]
-  return (
-    <span
-      className="inline-block text-xs px-1.5 py-0.5 rounded font-medium whitespace-nowrap shrink-0"
-      style={{ color, backgroundColor: bg, border: `1px solid ${color}30` }}
-    >
-      {label}
-    </span>
-  )
 }
 
 // ─── 成员表列排序 ───────────────────────────────────────────────────────────
@@ -120,12 +102,13 @@ export function buildSectorGroups(stocks: Stock[]): SectorGroup[] {
   }
   const groups: SectorGroup[] = []
   for (const [name, s] of map) {
-    groups.push({ name, stocks: sortByGroup(s, null) })
+    // 成员顺序交给 SectorSection（要用生命周期，这里拿不到）
+    groups.push({ name, stocks: s })
   }
   groups.sort((a, b) =>
     b.stocks.length !== a.stocks.length
       ? b.stocks.length - a.stocks.length
-      : (b.stocks[0]?.leader_score ?? 0) - (a.stocks[0]?.leader_score ?? 0),
+      : getSectorAvgPct(b.stocks) - getSectorAvgPct(a.stocks),
   )
   return groups
 }
@@ -144,7 +127,7 @@ export function SectorSection({
   onClickStock: (code: string) => void
 }) {
   const { name, stocks } = group
-  const [pinnedGroup, setPinnedGroup] = useState<GroupKey | null>(null)
+  const [pinnedGroup, setPinnedGroup] = useState<StockGroupKey | null>(null)
   const [sortKey, setSortKey] = useState<StockSortKey | null>(null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const { byName: sectorTagsByName } = useSectorTags()
@@ -153,8 +136,12 @@ export function SectorSection({
   const leaderMaxes = useLeaderUniverseMaxes()
   const regStatus = useRegulatoryStatus()  // code → 监管状态（警示徽章）
   const severeTargets = useSevereTargets()  // code → 还需涨幅%触发严重异动
+  // code → 生命周期状态；null = 还没取到（分组列先显示 …，别当成「不在高标池」）
+  const lifeLoaded = useLifecycleStates()
+  const life = lifeLoaded ?? EMPTY_LIFE
+  const groupOf = useMemo(() => new Map(stocks.map((s) => [s.id, stockGroupKey(s, life)])), [stocks, life])
 
-  // 默认（未点列头）：按分组+龙头分排序；点列头：按该列数值排序
+  // 默认（未点列头）：按生命周期顺序排（见 sortByLifecycle）；点列头：按该列数值排序
   const sortedStocks = useMemo(() => {
     if (sortKey) {
       return [...stocks].sort((a, b) => {
@@ -163,11 +150,11 @@ export function SectorSection({
         return sortDir === 'desc' ? bv - av : av - bv
       })
     }
-    return sortByGroup(stocks, pinnedGroup)
-  }, [stocks, pinnedGroup, sortKey, sortDir])
+    return sortByLifecycle(stocks, life, pinnedGroup)
+  }, [stocks, life, pinnedGroup, sortKey, sortDir])
 
-  // 龙头始终取默认序首位（不随列排序改变 ★ 归属）
-  const leader = useMemo(() => sortByGroup(stocks, null)[0], [stocks])
+  // ★ 始终取默认序首位（不随列排序、置顶改变归属）
+  const leader = useMemo(() => sortByLifecycle(stocks, life)[0], [stocks, life])
 
   const handleSort = (k: StockSortKey) => {
     if (sortKey === k) setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
@@ -175,17 +162,19 @@ export function SectorSection({
   }
 
   const groupCounts = stocks.reduce(
-    (acc, s) => { acc[getGroup(s)] = (acc[getGroup(s)] ?? 0) + 1; return acc },
-    {} as Record<GroupKey, number>,
+    (acc, s) => { const k = groupOf.get(s.id)!; acc[k] = (acc[k] ?? 0) + 1; return acc },
+    {} as Partial<Record<StockGroupKey, number>>,
   )
-  const dominantGroup = (Object.entries(groupCounts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'oscillating') as GroupKey
-  const accentColor = GROUP_META[dominantGroup].color
+  // 强调色 = 人数最多那组的颜色；同样多取顺序靠前的
+  const dominantGroup = STOCK_GROUP_ORDER.reduce<StockGroupKey | null>(
+    (best, k) => ((groupCounts[k] ?? 0) > (best ? groupCounts[best] ?? 0 : 0) ? k : best), null)
+  const accentColor = lifeLoaded && dominantGroup ? STOCK_GROUP_META[dominantGroup].color : '#8B95A5'
 
   const upCount   = stocks.filter((s) => (s.today_pct_change ?? 0) > 0).length
   const downCount = stocks.filter((s) => (s.today_pct_change ?? 0) < 0).length
   const avgPct    = getSectorAvgPct(stocks)
 
-  const handleTagClick = useCallback((e: React.MouseEvent, key: GroupKey) => {
+  const handleTagClick = useCallback((e: React.MouseEvent, key: StockGroupKey) => {
     e.stopPropagation()
     setPinnedGroup((prev) => (prev === key ? null : key))
   }, [])
@@ -233,16 +222,17 @@ export function SectorSection({
               <span className="text-text-secondary">连板 <span className="text-text-primary">{tagData.board_height}</span></span>
             </span>
           )}
-          {/* Group distribution tags */}
+          {/* 生命周期分布（点一下把这组置顶）。生命周期没取到时不出，免得全算成「不在高标池」 */}
           <span className="flex items-center gap-1.5 text-xs font-mono">
-            {GROUP_ORDER.map((key) => {
+            {lifeLoaded && STOCK_GROUP_ORDER.map((key) => {
               const cnt = groupCounts[key] ?? 0
               if (!cnt) return null
-              const { label, color } = GROUP_META[key]
+              const { label, color } = STOCK_GROUP_META[key]
               const active = pinnedGroup === key
               return (
                 <button
                   key={key}
+                  title={active ? '再点一下取消置顶' : `把「${label}」置顶`}
                   onClick={(e) => handleTagClick(e, key)}
                   className="px-1.5 py-px rounded font-medium whitespace-nowrap transition-all"
                   style={{
@@ -252,7 +242,7 @@ export function SectorSection({
                     boxShadow: active ? `0 0 0 1px ${color}40` : undefined,
                   }}
                 >
-                  {label.replace('龙头', '')} {cnt}
+                  {label} {cnt}
                 </button>
               )
             })}
@@ -273,7 +263,6 @@ export function SectorSection({
             <span className="text-text-muted/70">/</span>
             <span className="text-down">{downCount}跌</span>
           </span>
-          {/* 涨停/跌停已并入上方分组分布(GROUP_ORDER 含 limit_up/limit_down) */}
           {collapsed
             ? <ChevronDown className="w-3.5 h-3.5 text-text-muted shrink-0" />
             : <ChevronUp   className="w-3.5 h-3.5 text-text-muted shrink-0" />
@@ -289,7 +278,8 @@ export function SectorSection({
               <tr className="border-b border-bg-border/20 bg-bg-elevated/40">
                 <th className="text-left  px-4 py-1.5 text-text-secondary/70 font-medium w-8">#</th>
                 <th className="text-left  px-2 py-1.5 text-text-secondary/70 font-medium w-28">股票</th>
-                <th className="text-left  px-2 py-1.5 text-text-secondary/70 font-medium w-20">分组</th>
+                <th className="text-left  px-2 py-1.5 text-text-secondary/70 font-medium w-20"
+                    title="高标池的票写今天的生命周期状态；不在高标池的写今天涨停 / 跌停，都不是写「不在高标池」">分组</th>
                 <SortTh label="连续连板" col="today_board_count" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                 <SortTh label="10日涨停" col="limit_up_days_10d" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                 <SortTh label="20日涨停" col="limit_up_days_20d" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
@@ -305,7 +295,7 @@ export function SectorSection({
             </thead>
             <tbody>
               {sortedStocks.map((stock, idx) => {
-                const grp = getGroup(stock)
+                const grp = groupOf.get(stock.id)!
                 const isLeader = stock.id === leader?.id
                 return (
                   <tr
@@ -344,7 +334,9 @@ export function SectorSection({
                         ) : null
                       })()}
                     </td>
-                    <td className="px-2 py-2"><GroupTag group={grp} /></td>
+                    <td className="px-2 py-2">
+                      {lifeLoaded ? <StockGroupTag group={grp} /> : <span className="text-text-muted/70">…</span>}
+                    </td>
                     {/* 连续连板 */}
                     <td className="px-2 py-2 font-mono text-right">
                       {(() => {

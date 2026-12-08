@@ -24,7 +24,7 @@ import { cn } from '@/utils/cn'
 import { TrendingUp, Zap, ChevronDown, ChevronUp, Activity } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type {
-  RiskLevel, ProfitEffectData, ProfitEffectGroup, SectorProfitEffect, SectorScope, Stock, MarketHistoryPoint,
+  RiskLevel, ProfitEffectData, SectorProfitEffect, SectorScope, Stock, MarketHistoryPoint,
 } from '@/types'
 import { useSectorTags, type SectorTagData } from '@/hooks/useSectorTags'
 import { useDragonStocks } from '@/hooks/useDragonStocks'
@@ -204,9 +204,17 @@ const SCOPE_OPTIONS: { key: SectorScope; label: string; title: string }[] = [
 ]
 
 /** 「未出局」筛掉了什么：卡片上方那一行小字，悬停看全 */
-function scopeNote(scope: SectorScope, data: ProfitEffectData | undefined): { short: string; full: string } {
+function scopeNote(scope: SectorScope, data: ProfitEffectData | undefined): { short: string; full: string; warn?: boolean } {
   if (scope === 'all') return { short: '成员：强势池全部', full: '板块成员 = 强势池全部' }
   if (!data) return { short: '成员：未出局', full: '' }
+  // 后端还是旧版本（没认 sector_scope 参数，返回里没有这个字段）：其实没筛，别写成「去掉 0 只」
+  if (data.sector_scope !== 'active') {
+    return {
+      short: '成员：强势池全部（后端还没更新，「未出局」没生效）',
+      full: '后端还是旧版本，不认「未出局」这个范围，返回的是强势池全部成员。重启后端服务后生效。',
+      warn: true,
+    }
+  }
   const ex = data.sector_scope_excluded ?? {}
   const parts = Object.entries(ex)
     .sort((a, b) => (STATE_ORDER as string[]).indexOf(a[0]) - (STATE_ORDER as string[]).indexOf(b[0]))
@@ -1215,7 +1223,8 @@ export default function Dashboard() {
                   <>
                     {/* 成员范围：两张卡共用一个开关（总龙头那两张不受影响） */}
                     <div className="flex items-center justify-end gap-2 flex-wrap -mb-2">
-                      <span className="text-[11px] text-text-muted" title={note.full || undefined}>{note.short}</span>
+                      <span className={cn('text-[11px]', note.warn ? 'text-warn' : 'text-text-muted')}
+                            title={note.full || undefined}>{note.short}</span>
                       <SectorScopeToggle value={sectorScope} onChange={setSectorScope} />
                     </div>
                     {sectorScope === 'active' && peActive.isError ? (

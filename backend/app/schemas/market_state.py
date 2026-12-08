@@ -5,16 +5,6 @@ from typing import Dict, List, Optional
 
 # ─── Profit Effect ────────────────────────────────────────────────────────────
 
-class ProfitEffectGroup(BaseModel):
-    key: str           # "limit_up" | "oscillation" | "weakening" | "broken"
-    label: str
-    stock_count: int
-    avg_pct: float
-    up_count: int
-    down_count: int
-    flat_count: int = 0   # optional for backward-compat with stored JSON rows
-
-
 class SectorProfitEffect(BaseModel):
     sector_code: str
     sector_name: str
@@ -34,10 +24,9 @@ class ProfitEffectResponse(BaseModel):
     overall_flat_count: int
     overall_limit_up_count: int
     overall_limit_down_count: int
-    groups: List[ProfitEffectGroup]
     sectors: List[SectorProfitEffect]
     # 板块维度的成员范围（2026-12-08）：all = 强势池全部；active = 「未出局」，去掉周期结束、修复失败。
-    # **只影响 sectors**，上面的整体统计和分组照旧按全部强势池算
+    # **只影响 sectors**，上面的整体统计照旧按全部强势池算
     sector_scope: str = "all"
     sector_scope_state_date: Optional[date] = None   # 按哪天收盘时的生命周期状态筛（上一交易日）
     sector_scope_excluded: Dict[str, int] = {}       # 筛掉的：{状态: 只数}
@@ -107,7 +96,6 @@ class MarketHistoryPoint(BaseModel):
     profit_effect_score: float
     loss_effect_score: float
     strong_pool_avg_pct: Optional[float] = None   # 强势股真实均涨幅 %
-    profit_effect_groups: Optional[List[ProfitEffectGroup]] = None  # 分组均涨幅
     emotional_temperature: float
     suggested_position_level: float
     market_phase: Optional[str] = None

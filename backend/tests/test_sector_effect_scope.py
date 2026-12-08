@@ -95,7 +95,6 @@ def test_active_scope_keeps_overall_stats(db, pool):
     act = get_profit_effect(db, min_stocks=1, sector_scope="active")
     for k in ("overall_avg_pct", "overall_up_count", "overall_down_count", "overall_flat_count"):
         assert getattr(full, k) == getattr(act, k), k
-    assert [g.stock_count for g in full.groups] == [g.stock_count for g in act.groups]
 
 
 # ── lifecycle_states_on 跟赚钱效应页用的是同一套 replay ─────────────────────

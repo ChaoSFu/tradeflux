@@ -22,7 +22,6 @@ from ..schemas.market_state import (
     ActiveSector,
     DragonLeader,
     WeakToStrongCandidate,
-    ProfitEffectGroup,
     SectorProfitEffect,
     ProfitEffectResponse,
 )
@@ -143,21 +142,12 @@ def get_market_history(db: Session, days: int = 30) -> List[MarketHistoryPoint]:
         .limit(days)
         .all()
     )
-    def _parse_groups(raw) -> list:
-        if not raw:
-            return []
-        try:
-            return [ProfitEffectGroup(**g) for g in raw]
-        except Exception:
-            return []
-
     return [
         MarketHistoryPoint(
             date=r.date,
             profit_effect_score=r.profit_effect_score,
             loss_effect_score=r.loss_effect_score,
             strong_pool_avg_pct=getattr(r, "strong_pool_avg_pct", None),
-            profit_effect_groups=_parse_groups(getattr(r, "profit_effect_groups", None)),
             emotional_temperature=r.emotional_temperature,
             suggested_position_level=r.suggested_position_level,
             market_phase=r.market_phase,
@@ -232,7 +222,6 @@ def get_profit_effect(db: Session, min_stocks: int = 3, sector_scope: str = "all
         overall_flat_count=0,
         overall_limit_up_count=0,
         overall_limit_down_count=0,
-        groups=[],
         sectors=[],
     )
 
@@ -270,17 +259,6 @@ def get_profit_effect(db: Session, min_stocks: int = 3, sector_scope: str = "all
     if not today_snaps:
         return _empty
 
-    # ── 昨日快照（仅用于判断前日状态）──────────────────────────────────────
-    yesterday_snaps: dict[int, StockDailySnapshot] = {}
-    if yesterday_date:
-        yesterday_snaps = {
-            snap.stock_id: snap
-            for snap in db.query(StockDailySnapshot).filter(
-                StockDailySnapshot.date == yesterday_date,
-                StockDailySnapshot.stock_id.in_(stock_id_list),
-            ).all()
-        }
-
     # ── 整体统计 ────────────────────────────────────────────────────────────
     all_pcts: List[float] = []
     all_lu = 0
@@ -307,65 +285,8 @@ def get_profit_effect(db: Session, min_stocks: int = 3, sector_scope: str = "all
     overall_down = sum(1 for p in all_pcts if _classify(p) == "down")
     overall_flat = len(all_pcts) - overall_up - overall_down
 
-    # ── 分组统计 ─────────────────────────────────────────────────────────────
-    # 分组依据：前日状态
-    #   limit_up   — 前日涨停 (yesterday is_limit_up=True)
-    #   broken     — 当前 stock.phase='broken' (破位)
-    #   weakening  — 当前 stock.phase='weakening' (走弱)
-    #   oscillation — 其余强势股 (震荡)
-    GROUP_ORDER = ["limit_up", "oscillation", "weakening", "broken"]
-    GROUP_LABELS = {
-        "limit_up": "昨日涨停龙头",
-        "oscillation": "昨日震荡龙头",
-        "weakening": "昨日走弱龙头",
-        "broken": "昨日破位龙头",
-    }
-    groups_data: dict[str, dict] = {
-        k: {"pcts": [], "up": 0, "down": 0, "flat": 0} for k in GROUP_ORDER
-    }
-
-    for stock_id, snap in today_snaps.items():
-        if snap.pct_change is None:
-            continue
-        p = snap.pct_change
-        stock = stock_map.get(stock_id)
-        if stock is None:
-            continue
-
-        prev = yesterday_snaps.get(stock_id)
-        if prev and prev.is_limit_up:
-            # 前日涨停（快照 flag 最准确）
-            gk = "limit_up"
-        elif prev and prev.phase in ("broken", "weakening"):
-            # 前日阶段已落库（daily_update 写入）：直接使用
-            gk = prev.phase  # type: ignore[assignment]
-        else:
-            # 兜底：前日快照无 phase（历史数据未回填）或无快照时，用当前 stock.phase 近似
-            if stock.phase == "broken":
-                gk = "broken"
-            elif stock.phase == "weakening":
-                gk = "weakening"
-            else:
-                gk = "oscillation"
-
-        gd = groups_data[gk]
-        gd["pcts"].append(p)
-        c = _classify(p)
-        gd[c] += 1
-
-    groups: List[ProfitEffectGroup] = []
-    for key in GROUP_ORDER:
-        gd = groups_data[key]
-        pcts = gd["pcts"]
-        groups.append(ProfitEffectGroup(
-            key=key,
-            label=GROUP_LABELS[key],
-            stock_count=len(pcts),
-            avg_pct=round(sum(pcts) / len(pcts), 2) if pcts else 0.0,
-            up_count=gd["up"],
-            down_count=gd["down"],
-            flat_count=gd["flat"],
-        ))
+    # 2026-12-08：原来这里还按「昨日涨停 / 震荡 / 走弱 / 破位龙头」分四组（`Stock.phase` 口径），
+    # 前端早就不读了（强势股概览换成生命周期口径的 /leader-cycle/effect），停算。
 
     # ── 板块维度 ─────────────────────────────────────────────────────────────
     # 只统计强势股所属的「已关注」板块（与 SectorPool 的 is_watched 过滤保持一致）
@@ -437,7 +358,6 @@ def get_profit_effect(db: Session, min_stocks: int = 3, sector_scope: str = "all
         overall_flat_count=overall_flat,
         overall_limit_up_count=all_lu,
         overall_limit_down_count=all_ld,
-        groups=groups,
         sectors=sector_effects,
         sector_scope=sector_scope,
         sector_scope_state_date=yesterday_date if sector_scope == "active" else None,

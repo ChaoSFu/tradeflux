@@ -12,15 +12,22 @@ import { cn } from '@/utils/cn'
 import type { Stock } from '@/types'
 import {
   type SectorGroup,
-  buildSectorGroups, getGroup, getSectorAvgPct,
+  buildSectorGroups, getSectorAvgPct,
   SectorSection,
 } from '@/components/common/SectorSection'
+import { useLifecycleStates } from '@/hooks/useLifecycleStates'
+import { OUT_GROUPS, isActiveGroup, stockGroupKey } from '@/lib/lifecycle'
 import { useSectorTags } from '@/hooks/useSectorTags'
 import { PhaseLifecycleBar } from '@/components/common/PhaseLifecycleBar'
 
-type SortKey = 'total' | 'limit_up' | 'limit_down' | 'up' | 'down' | 'oscillating' | 'weakening' | 'broken' | 'avg_pct'
+type SortKey = 'total' | 'limit_up' | 'limit_down' | 'up' | 'down' | 'active' | 'out' | 'avg_pct'
 
-function getSectorStat(sg: SectorGroup, key: SortKey): number {
+/**
+ * 「未出局 / 已出局」按**今天**的生命周期数（跟展开表分组列显示的一致）：
+ * 已出局 = 修复失败、周期结束；未出局 = 其余判得出状态的高标。不在高标池的两边都不算。
+ * 2026-12-08 换掉按 `Stock.phase` 数的「震荡 / 走弱 / 破位」。
+ */
+function getSectorStat(sg: SectorGroup, key: SortKey, life: Map<string, string>): number {
   switch (key) {
     case 'total':       return sg.stocks.length
     case 'avg_pct':     return getSectorAvgPct(sg.stocks)
@@ -28,11 +35,12 @@ function getSectorStat(sg: SectorGroup, key: SortKey): number {
     case 'limit_down':  return sg.stocks.filter((s) => s.today_is_limit_down).length
     case 'up':          return sg.stocks.filter((s) => (s.today_pct_change ?? 0) > 0).length
     case 'down':        return sg.stocks.filter((s) => (s.today_pct_change ?? 0) < 0).length
-    case 'oscillating': return sg.stocks.filter((s) => getGroup(s) === 'oscillating').length
-    case 'weakening':   return sg.stocks.filter((s) => getGroup(s) === 'weakening').length
-    case 'broken':      return sg.stocks.filter((s) => getGroup(s) === 'broken').length
+    case 'active':      return sg.stocks.filter((s) => isActiveGroup(stockGroupKey(s, life))).length
+    case 'out':         return sg.stocks.filter((s) => OUT_GROUPS.has(stockGroupKey(s, life))).length
   }
 }
+
+const EMPTY_LIFE = new Map<string, string>()
 
 function loadMinStocks(key: string): number {
   try {
@@ -68,16 +76,16 @@ export function SectorGroupedView({
   const [sortKey, setSortKey] = useState<SortKey>('avg_pct')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
 
-  const SORT_DEFS: { key: SortKey; label: string }[] = [
+  const life = useLifecycleStates() ?? EMPTY_LIFE
+  const SORT_DEFS: { key: SortKey; label: string; title?: string }[] = [
     { key: 'avg_pct',     label: '赚钱效应' },
     { key: 'total',       label: unitLabel },
     { key: 'limit_up',    label: '涨停' },
     { key: 'limit_down',  label: '跌停' },
     { key: 'up',          label: '上涨' },
     { key: 'down',        label: '下跌' },
-    { key: 'oscillating', label: '震荡' },
-    { key: 'weakening',   label: '走弱' },
-    { key: 'broken',      label: '破位' },
+    { key: 'active',      label: '未出局', title: '按高标里没出局的只数排（连板中 / 刚断板 / 修复中 / 穿越成功 / 成功后走弱）' },
+    { key: 'out',         label: '已出局', title: '按高标里已出局的只数排（修复失败 / 周期结束）' },
   ]
 
   const setMinStocks = (v: number) => {
@@ -101,13 +109,13 @@ export function SectorGroupedView({
         .filter((sg) => sg.stocks.length > 0 || sg.name.toLowerCase().includes(q))
     }
     g = [...g].sort((a, b) => {
-      const av = getSectorStat(a, sortKey)
-      const bv = getSectorStat(b, sortKey)
+      const av = getSectorStat(a, sortKey, life)
+      const bv = getSectorStat(b, sortKey, life)
       if (av !== bv) return sortDir === 'desc' ? bv - av : av - bv
       return b.stocks.length - a.stocks.length
     })
     return g
-  }, [stocks, minStocks, search, sortKey, sortDir])
+  }, [stocks, minStocks, search, sortKey, sortDir, life])
 
   // 阶段过滤（来自分布条点击）：按板块自身 phase
   const groups = useMemo(
@@ -174,11 +182,12 @@ export function SectorGroupedView({
       {/* Sort bar */}
       <div className="flex items-center gap-1 flex-wrap">
         <span className="text-xs text-text-muted/80 whitespace-nowrap mr-0.5">排序:</span>
-        {SORT_DEFS.map(({ key, label }) => {
+        {SORT_DEFS.map(({ key, label, title }) => {
           const active = sortKey === key
           return (
             <button
               key={key}
+              title={title}
               onClick={() => handleSortClick(key)}
               className={cn(
                 'flex items-center gap-0.5 px-2 py-1 rounded text-xs transition-colors whitespace-nowrap border',

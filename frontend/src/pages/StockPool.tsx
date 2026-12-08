@@ -1,8 +1,10 @@
 import { useState, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { fetchStrongPool, fetchLimitMoves, fetchLeaderCycle } from '@/api/stocks'
-import { shownState } from '@/lib/lifecycle'
+import { fetchStrongPool, fetchLimitMoves } from '@/api/stocks'
+import { STOCK_GROUP_META, STOCK_GROUP_ORDER, stockGroupKeys, type StockGroupKey } from '@/lib/lifecycle'
+import { useLifecycleStates } from '@/hooks/useLifecycleStates'
+import { StockGroupTag } from '@/components/common/StockGroupTag'
 import { LoadingRows } from '@/components/common/LoadingSpinner'
 import { SectorTag, OverflowBadge, LeaderTag, GainLeaderTag, SectorLeaderTag, RegulatoryTag, YesterdayLimitTag, SevereTargetTag } from '@/components/common/SectorTags'
 import { useSectorLeaders } from '@/hooks/useSectorLeaders'
@@ -98,9 +100,7 @@ function sortValue(s: Stock, key: SortKey): number {
  * 2026-09-04 用生命周期状态替换掉 震荡/走弱/破位龙头 —— 那三个来自
  * `stock.phase`，只是"收盘价在哪条均线下面"的单日快照，说不出结构演化到哪一步。
  */
-type LifeGroup = 'STREAKING' | 'BROKEN' | 'REPAIRING' | 'CROSS_SUCCESS'
-               | 'CROSS_WEAKENING' | 'CROSS_FAILED' | 'FADED' | 'UNCLASSIFIED'
-type GroupKey = 'all' | 'dragon' | LifeGroup | 'limit_up' | 'limit_down' | 'other'
+type GroupKey = 'all' | 'dragon' | StockGroupKey
 
 interface GroupDef {
   key: GroupKey
@@ -109,96 +109,35 @@ interface GroupDef {
   bgColor: string
 }
 
-// Tab 顺序：全部 → 总龙头 → 生命周期（按结构推进方向）→ 今日涨跌停 → 兜底
+// tab 上的叫法；行内标签用 STOCK_GROUP_META 的短名（涨停 / 跌停 / 不在高标池）
+const TAB_LABEL: Partial<Record<StockGroupKey, string>> = { limit_up: '涨停股', limit_down: '跌停股', other: '其他' }
+
+// Tab 顺序：全部 → 总龙头 → 生命周期（按结构推进方向）→ 今日涨跌停 → 兜底。
+// 状态组的名字、颜色、顺序都读 lib/lifecycle 那一份（板块展开表、个股详情同口径）
 const GROUPS: GroupDef[] = [
-  { key: 'all',             label: '全部',       color: '#A78BFA', bgColor: 'rgba(167,139,250,0.10)' },
-  { key: 'dragon',          label: '总龙头',     color: '#FFD700', bgColor: 'rgba(255,215,0,0.10)'   },
-  { key: 'STREAKING',       label: '连板中',     color: '#FB7185', bgColor: 'rgba(251,113,133,0.10)' },
-  { key: 'BROKEN',          label: '刚断板',     color: '#8B95A5', bgColor: 'rgba(139,149,165,0.10)' },
-  { key: 'REPAIRING',       label: '修复中',     color: '#4F9CF9', bgColor: 'rgba(79,156,249,0.10)'  },
-  { key: 'CROSS_SUCCESS',   label: '穿越成功',   color: '#FF7A45', bgColor: 'rgba(255,122,69,0.10)'  },
-  { key: 'CROSS_WEAKENING', label: '成功后走弱', color: '#F59E0B', bgColor: 'rgba(245,158,11,0.10)'  },
-  { key: 'CROSS_FAILED',    label: '修复失败',   color: '#34D399', bgColor: 'rgba(52,211,153,0.10)'  },
-  { key: 'FADED',           label: '周期结束',   color: '#5B6472', bgColor: 'rgba(91,100,114,0.10)'  },
-  { key: 'UNCLASSIFIED',    label: '未分类',     color: '#C084FC', bgColor: 'rgba(192,132,252,0.10)' },
-  { key: 'limit_up',        label: '涨停股',     color: '#FF4560', bgColor: 'rgba(255,69,96,0.10)'   },
-  { key: 'limit_down',      label: '跌停股',     color: '#059669', bgColor: 'rgba(5,150,105,0.12)'   },
-  { key: 'other',           label: '其他',       color: '#64748B', bgColor: 'rgba(100,116,139,0.10)' },
+  { key: 'all',    label: '全部',   color: '#A78BFA', bgColor: 'rgba(167,139,250,0.10)' },
+  { key: 'dragon', label: '总龙头', color: '#FFD700', bgColor: 'rgba(255,215,0,0.10)'   },
+  ...STOCK_GROUP_ORDER.map((k) => ({
+    key: k, label: TAB_LABEL[k] ?? STOCK_GROUP_META[k].label,
+    color: STOCK_GROUP_META[k].color, bgColor: STOCK_GROUP_META[k].bgColor,
+  })),
 ]
 
-/** 后端的生命周期状态 → tab key。UNKNOWN / NO_CYCLE 都归「未分类」 */
-const LIFE_TO_GROUP: Record<string, LifeGroup> = {
-  STREAKING: 'STREAKING', BROKEN: 'BROKEN', REPAIRING: 'REPAIRING',
-  CROSS_SUCCESS: 'CROSS_SUCCESS', CROSS_WEAKENING: 'CROSS_WEAKENING',
-  CROSS_FAILED: 'CROSS_FAILED', FADED: 'FADED',
-  UNKNOWN: 'UNCLASSIFIED', NO_CYCLE: 'UNCLASSIFIED',
-}
-
 /**
- * 一只股票属于哪些组。**返回数组不是单值**——两个轴互不干扰。
+ * 一只股票属于哪些组。**返回数组不是单值**——两个轴互不干扰（规则在 lib/lifecycle.stockGroupKeys）。
  *
  * `other` 是兜底：既不在强势池、今天也没涨跌停的（主要是炸板股）。它保证
  * **任何一只股票至少落在一个组里**，不会因为归不了类就只在「全部」里出现一次
  * 而实际上从筛选里消失。
  */
-/**
- * code → 生命周期状态。只有强势池股票有；识别不出周期的走 NO_CYCLE。
- *
- * 复用 LeaderCyclePanel 那个 query key，两处共享同一份缓存，不会多打一次接口。
- */
-function useLifecycleStates(): Map<string, string> {
-  const { data } = useQuery({
-    queryKey: ['leader-cycle'],
-    queryFn: () => fetchLeaderCycle(),
-    staleTime: 10 * 60 * 1000,
-  })
-  return useMemo(() => {
-    const m = new Map<string, string>()
-    for (const r of [...(data?.running ?? []), ...(data?.broken ?? [])]) {
-      // shownState 处理"盘前当日判不出时退回 last_valid_state"。
-      // **跟 LeaderCyclePanel 共用 lib/lifecycle 里的那一份**——2026-09-06 实测：
-      // 只改了 Panel 没改这里，同一份数据在「强势股」tab 显示核心观察 8 只、
-      // 在「全部」tab 显示未分类 59 只
-      m.set(r.code, shownState(r))
-    }
-    // 在池里但识别不出周期的：给一个跟"数据不足"不同的值，两者都归「未分类」，
-    // 但保留区分的可能（tooltip 里能说清是哪一种）
-    for (const u of data?.unresolved ?? []) m.set(u.code, 'NO_CYCLE')
-    return m
-  }, [data])
-}
+const getGroupKeys = (stock: Stock, life: Map<string, string>): StockGroupKey[] => stockGroupKeys(stock, life)
 
-function getGroupKeys(stock: Stock, life: Map<string, string>): GroupKey[] {
-  const out: GroupKey[] = []
-  const st = life.get(stock.code)
-  if (st) out.push(LIFE_TO_GROUP[st] ?? 'UNCLASSIFIED')
-  if (stock.today_is_limit_up) out.push('limit_up')
-  if (stock.today_is_limit_down) out.push('limit_down')
-  if (!out.length) out.push('other')
-  return out
-}
+/** 生命周期还没取到时先当空表（跟原来一样：全部先落到涨跌停 / 其他，取到后重排） */
+const EMPTY_LIFE = new Map<string, string>()
 
 // ─── Leader-tag helpers ───────────────────────────────────────────────────────
 
 // getLeaderTags / LeaderMaxes 由 useLeaderUniverseMaxes 提供（龙1/龙2 全集口径）
-
-// ─── Phase group tag ─────────────────────────────────────────────────────────
-
-/** 标签样式直接读 GROUPS —— 同一份定义，不再维护第二张表 */
-function PhaseGroupTag({ phase }: { phase: GroupKey }) {
-  const g = GROUPS.find((x) => x.key === phase)
-  if (!g) return null
-  const { label, color } = g
-  const bg = g.bgColor
-  return (
-    <span
-      className="inline-block text-xs px-1.5 py-0.5 rounded font-medium whitespace-nowrap"
-      style={{ color, backgroundColor: bg, border: `1px solid ${color}30` }}
-    >
-      {label}
-    </span>
-  )
-}
 
 // Dragon-group sort（龙1/龙2 两档）：
 // 1. 主标签优先级：龙1 组整体在 龙2 组之前；组内 10>20>60>高板>连板（DRAGON_TAG_ORDER）
@@ -294,7 +233,7 @@ export default function StockPool() {
 
   // ── 板块龙头（完全支配，由板块分析页数据决定）────────────────────────────
   const sectorLeaders = useSectorLeaders()  // Map<stockId, primarySector>
-  const lifeStates = useLifecycleStates()   // code → 生命周期状态（强势池才有）
+  const lifeStates = useLifecycleStates() ?? EMPTY_LIFE   // code → 生命周期状态（强势池才有）
   const regStatus = useRegulatoryStatus()   // code → 监管状态（警示徽章）
   const severeTargets = useSevereTargets()   // code → 还需涨幅%触发严重异动
 
@@ -674,7 +613,7 @@ function StockRow({
 
       {/* 分组 */}
       <td className="px-3 py-2.5 whitespace-nowrap">
-        <PhaseGroupTag phase={phaseGroup} />
+        <StockGroupTag group={phaseGroup} />
       </td>
 
       {/* 连续连板（跌停股 → 连续跌停数） */}

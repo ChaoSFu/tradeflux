@@ -4,7 +4,9 @@ import { fetchStock, fetchStockSnapshots } from '@/api/stocks'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
-import { PhaseTag } from '@/components/common/PhaseTag'
+import { StockGroupTag } from '@/components/common/StockGroupTag'
+import { useLifecycleStates } from '@/hooks/useLifecycleStates'
+import { stockGroupKey } from '@/lib/lifecycle'
 import { RegulatoryTag, YesterdayLimitTag, SevereTargetTag } from '@/components/common/SectorTags'
 import { useRegulatoryStatus } from '@/hooks/useRegulatoryStatus'
 import { useSevereTargets } from '@/hooks/useSevereTargets'
@@ -24,6 +26,7 @@ export default function StockDetail() {
   const navigate = useNavigate()
   const regStatus = useRegulatoryStatus()
   const severeTargets = useSevereTargets()
+  const life = useLifecycleStates()  // code → 生命周期状态（只有高标池的票有）
 
   const { data: stock, isLoading: loadingStock } = useQuery({
     queryKey: ['stock', code],
@@ -74,7 +77,10 @@ export default function StockDetail() {
           <div className="flex items-center gap-3 mt-0.5 text-xs text-text-muted">
             <span>{stock.market}</span>
             <span>{stock.primary_sector ?? '未分类'}</span>
-            <PhaseTag phase={stock.phase} />
+            {/* 2026-12-08：原来拿个股 phase 去查板块阶段表，查不到一律显示「隐匿期」。改成生命周期，不在高标池就不显示 */}
+            {life?.has(stock.code) && (
+              <span title="生命周期状态（高标池）"><StockGroupTag group={stockGroupKey(stock, life)} /></span>
+            )}
           </div>
         </div>
       </div>

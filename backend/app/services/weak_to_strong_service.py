@@ -2,7 +2,7 @@
 Weak-to-Strong Engine — detects stocks transitioning from weakness to strength.
 
 Detection patterns（按信号强度排序）:
-  weak_to_strong        : 昨日走弱/破位，今日涨停（最强信号）
+  weak_to_strong        : 昨天已断板（生命周期不是连板中），今日涨停（最强信号）
   broken_board_recovery : 近5日内炸板，随后今日涨停复板
   rebound_acceleration  : 连续下跌≥3日后，今日涨幅>3%且强于前日
 
@@ -25,15 +25,17 @@ EMOTION 分型（见 docs/WEAK_TO_STRONG_RADAR.md 第10节"情绪龙头断板反
 """
 from sqlalchemy.orm import Session
 from datetime import date
-from typing import List, Optional
+from typing import Dict, List, Optional
 from ..models.stock import Stock, StockDailySnapshot
 from ..schemas.market_state import WeakToStrongCandidate
+from .pre_trade_rules import LIFECYCLE_ZH
 
-
-_PHASE_CN = {
-    "broken": "破位",
-    "weakening": "走弱",
-    "normal": "正常",
+# 2026-12-08：「昨日走弱 / 破位」换成昨天的生命周期状态（原来按 `Stock.phase`，只是收盘价在哪条
+# 均线下面的单日快照）。置信分沿用原来两档，不新造分数：修复失败 / 周期结束 = 原「破位」那档，其余 = 原「走弱」那档。
+# 昨天是连板中、判不出状态（UNKNOWN / NO_CYCLE）、或者昨天还不在高标池的，都不算。
+_WEAK_STATE_CONF = {
+    "CROSS_FAILED": 88.0, "FADED": 88.0,
+    "BROKEN": 78.0, "REPAIRING": 78.0, "CROSS_WEAKENING": 78.0,
 }
 
 
@@ -42,10 +44,10 @@ def _last_n_snapshots(stock: Stock, n: int) -> list[StockDailySnapshot]:
     return snaps[-n:] if len(snaps) >= n else snaps
 
 
-def _detect_weak_to_strong(stock: Stock) -> Optional[dict]:
+def _detect_weak_to_strong(stock: Stock, prev_states: Dict[date, Dict[str, str]]) -> Optional[dict]:
     """
-    昨日走弱/破位，今日涨停 — 最强弱转强信号。
-    依赖 StockDailySnapshot.phase（daily_update 已落库）。
+    昨天已断板（生命周期是 刚断板 / 修复中 / 成功后走弱 / 修复失败 / 周期结束），今日涨停。
+    prev_states：{日期: {代码: 生命周期状态}}，按昨天那根快照的日期取。
     """
     snaps = _last_n_snapshots(stock, 3)
     if len(snaps) < 2:
@@ -54,18 +56,17 @@ def _detect_weak_to_strong(stock: Stock) -> Optional[dict]:
     today = snaps[-1]
     if not today.is_limit_up:
         return None
-    prev_phase = yesterday.phase
-    if prev_phase not in ("weakening", "broken"):
+    prev_state = prev_states.get(yesterday.date, {}).get(stock.code)
+    conf = _WEAK_STATE_CONF.get(prev_state or "")
+    if conf is None:
         return None
 
-    conf = 88.0 if prev_phase == "broken" else 78.0
-    phase_label = _PHASE_CN.get(prev_phase, prev_phase)
     return {
         "signal_type": "weak_to_strong",
         "confidence_score": conf,
         "risk_level": "medium",
         "explanation": (
-            f"{stock.name} 昨日处于{phase_label}状态，今日强势涨停，"
+            f"{stock.name} 昨日{LIFECYCLE_ZH.get(prev_state, prev_state)}，今日强势涨停，"
             f"多方力量快速修复，弱转强信号明确。"
         ),
         "suggested_action": "low_position_trial",
@@ -153,7 +154,16 @@ def detect_weak_to_strong_candidates(
     if not strong_stocks:
         return []
 
-    stock_ids = [s.id for s in strong_stocks]
+    # 昨天的生命周期：只有今天有涨停的票才可能命中第一种模式，没有就不去重放状态机
+    prev_days = set()
+    for stock in strong_stocks:
+        snaps = _last_n_snapshots(stock, 2)
+        if len(snaps) == 2 and snaps[-1].is_limit_up:
+            prev_days.add(snaps[-2].date)
+    prev_states: Dict[date, Dict[str, str]] = {}
+    if prev_days:
+        from .leader_cycle_effect_service import lifecycle_states_on
+        prev_states = lifecycle_states_on(db, sorted(prev_days))
 
     candidates: list[WeakToStrongCandidate] = []
     for stock in strong_stocks:
@@ -162,7 +172,7 @@ def detect_weak_to_strong_candidates(
 
         # 按优先级检测，取最强信号
         detected = (
-            _detect_weak_to_strong(stock)
+            _detect_weak_to_strong(stock, prev_states)
             or _detect_broken_board_recovery(stock)
             or _detect_rebound_acceleration(stock)
         )
