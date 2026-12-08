@@ -372,7 +372,6 @@ export interface MarketHistoryPoint {
   profit_effect_score: number
   loss_effect_score: number
   strong_pool_avg_pct: number | null
-  profit_effect_groups: ProfitEffectGroup[] | null
   emotional_temperature: number
   suggested_position_level: number
   market_phase: string | null
@@ -386,16 +385,6 @@ export interface StrongPoolLimitPoint {
 }
 
 // ─── Profit Effect ────────────────────────────────────────────────────────────
-
-export interface ProfitEffectGroup {
-  key: string    // "limit_up" | "oscillation" | "weakening" | "broken"
-  label: string
-  stock_count: number
-  avg_pct: number
-  up_count: number
-  down_count: number
-  flat_count: number
-}
 
 export interface SectorProfitEffect {
   sector_code: string
@@ -416,7 +405,6 @@ export interface ProfitEffectData {
   overall_flat_count: number
   overall_limit_up_count: number
   overall_limit_down_count: number
-  groups: ProfitEffectGroup[]
   sectors: SectorProfitEffect[]
   /** 板块维度的成员范围（2026-12-08）：all=强势池全部；active=未出局（去掉周期结束、修复失败）。只影响 sectors */
   sector_scope?: SectorScope

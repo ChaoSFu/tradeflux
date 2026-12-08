@@ -56,13 +56,6 @@ export const PHASE_NAME_TO_NUM: Record<string, number> = {
   dead_zone: 6,
 }
 
-// Stock-level phase (破位/走弱/normal)
-export const STOCK_PHASE_LABELS: Record<string, string> = {
-  broken: '破位龙头',
-  weakening: '走弱龙头',
-  normal: '正常',
-}
-
 export const STOCK_PHASE_COLORS: Record<string, string> = {
   broken: '#26C281',    // green (下跌破位)
   weakening: '#34D399', // green (走弱也是亏钱效应，A股惯例用绿)

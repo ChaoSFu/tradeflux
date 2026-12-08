@@ -1276,17 +1276,10 @@ def _save_daily_review(db, today: date) -> None:
 
     # ── 赚钱效应分组 & 板块快照 ──────────────────────────────────────────
     pe = get_profit_effect(db)
-    profit_groups = None
+    # 2026-12-08：不再写 profit_effect_groups（昨日涨停 / 震荡 / 走弱 / 破位龙头四组，`Stock.phase` 口径，
+    # 前端早就不读了）。列和历史行先留着，要删另说
     profit_sectors_json = None
     if pe.has_data:
-        profit_groups = [
-            {
-                "key": g.key, "label": g.label,
-                "stock_count": g.stock_count, "avg_pct": g.avg_pct,
-                "up_count": g.up_count, "down_count": g.down_count, "flat_count": g.flat_count,
-            }
-            for g in pe.groups
-        ]
         profit_sectors_json = [
             {
                 "sector_code": s.sector_code, "sector_name": s.sector_name,
@@ -1342,7 +1335,6 @@ def _save_daily_review(db, today: date) -> None:
         dangerous_sectors=dangerous_sectors_list,
         active_sectors=active_sectors_json,
         dragon_changes=dragon_changes_json,
-        profit_effect_groups=profit_groups,
         profit_effect_sectors=profit_sectors_json,
         market_summary=(
             f"[{today}] 自动生成 — 情绪温度 {round(temp, 1)}，"
@@ -1354,7 +1346,6 @@ def _save_daily_review(db, today: date) -> None:
     db.commit()
     print(f"  DailyReview 已写入: 龙头 {len(dragon_changes_json)} 只，"
           f"活跃板块 {len(active_sectors_json)} 个，"
-          f"赚钱效应分组 {len(profit_groups or [])} 组，"
           f"板块快照 {len(profit_sectors_json or [])} 个")
 
 
