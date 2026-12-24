@@ -228,7 +228,7 @@ function ExportSteps({
   running: boolean
   start: Start
 }) {
-  const n = c.items?.length ?? 0
+  const n = new Set([...(c.today_missing_codes ?? []), ...(c.items ?? []).map((it) => it.code)]).size
   const [copied, setCopied] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [showScript, setShowScript] = useState(false)
@@ -291,7 +291,7 @@ function ExportSteps({
           ，先在页面空白处点一下（免得浏览器拦「下载多个文件」），再 F12 → Console → 粘贴 → 回车。
           <span className="text-text-muted">
             起步 15 秒一个，被掐会自己等 10～30 分钟、自己放慢，不用管；电脑别睡、标签页别关。
-            Console 里输入 __tfStatus() 看进度。
+            补当天点位请在北京时间 15:00 收盘后运行。Console 里输入 __tfStatus() 看进度。
           </span>
         </li>
         <li>
@@ -400,8 +400,11 @@ function FixArea({
         </div>
       )}
 
-      {f.kind === 'local_export' && (
-        <ExportSteps c={c} report={report} running={running} start={start} />
+      {c.id === 'sector_index' && c.status === 'gap' && (
+        <details className="mt-2" open={f.kind === 'local_export' || undefined}>
+          <summary className="cursor-pointer text-xs text-accent">本机脚本导出与导入</summary>
+          <ExportSteps c={c} report={report} running={running} start={start} />
+        </details>
       )}
 
       {notice?.scope === c.id && <p className="mt-2 text-xs text-warn">{notice.text}</p>}

@@ -84,12 +84,14 @@ def _write_cache(db: Session, days: List[date]) -> None:
 
 
 def get_trading_days(db: Session, need_through: Optional[date] = None,
-                     log=None) -> Optional[List[date]]:
+                     log=None, *, cached_only: bool = False) -> Optional[List[date]]:
     """
     返回近一年交易日（升序）。**只在缓存覆盖不到 need_through 时才去拉**。
     拿不到且无缓存时返回 None —— 调用方据此退回原来从快照反推的老办法。
     """
     cached = _read_cache(db)
+    if cached_only:
+        return _with_index_days(db, cached, log) or None
     if cached and (need_through is None or cached[-1] >= need_through):
         return _with_index_days(db, cached, log)          # 零请求
 

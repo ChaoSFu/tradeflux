@@ -15,8 +15,15 @@
   const ALL = __CODES__;
   const DATE = '__DATE__';
   if (!ALL.length) { console.log('没有要导出的板块——数据体检里「板块指数日线」这一项是齐的'); return; }
+  // 固定在启动时判定，避免跨收盘续跑时，同一份文件混入当天的盘中点位。
+  const sh = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const marketDay = `${sh.year}-${sh.month}-${sh.day}`;
+  const settled = Number(sh.hour) >= 15;
   // 停下后在同一页面再粘贴**同一份**脚本：只取上次剩下的；换了一份新脚本就取它自己的清单
-  const KEY = `${DATE}:${ALL.length}:${ALL[0]}:${ALL[ALL.length - 1]}`;
+  const KEY = JSON.stringify([DATE, marketDay, settled, ALL]);
   const CODES = (window.__tfKey === KEY && window.__tfRemaining && window.__tfRemaining.length)
     ? window.__tfRemaining : ALL;
   const UT = 'fa5fd1943c7b386f172d6893dbfba10b';   // 行情页自己带的公开参数
@@ -94,9 +101,14 @@
       todo.shift();
       const kl = (r.data && r.data.data && r.data.data.klines) || [];
       if (kl.length) {
-        out.push({ code, rows: parse(kl) });
-        okStreak++;
-        if (out.length % 10 === 0) window.__tfStatus();
+        const rows = parse(kl).filter((row) => row.date < marketDay || (settled && row.date === marketDay));
+        if (rows.length) {
+          out.push({ code, rows });
+          okStreak++;
+          if (out.length % 10 === 0) window.__tfStatus();
+        } else {
+          console.warn(`${code} 没有可导出的收盘日线`);
+        }
       } else {
         noData.push(code);
         console.log(`${code} 无数据（这个板块没有指数日线）`);

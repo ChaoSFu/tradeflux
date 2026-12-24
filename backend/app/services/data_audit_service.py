@@ -79,11 +79,11 @@ FIX_RERUN = {"kind": "rerun_update", "label": "重跑今天的日更",
 FIX_BOARD_META = {"kind": "board_meta", "label": "运行板块行情同步",
                   "note": "今天那根由板块同步写（东财 clist），点下面的按钮跑一次「板块行情同步」（约 1 分钟），"
                           "跑完点「立即检测」复查。push2his 正在冷却，一键回填暂时用不了；clist 是另一个接口，"
-                          "不受这次冷却影响。clist 也被掐的话，等冷却结束这里会变回一键回填"}
+                          "不受这次冷却影响。clist 仍失败时，可直接使用下方的本机导出和导入。"}
 FIX_GONE = {"kind": "none", "label": "过了当天，补不回来",
             "note": "这类数据只能在当天拍。列在这里，是让你知道那几天相关页面的数据是空的"}
 FIX_EXPORT = {"kind": "local_export", "label": "本机导出 → 传到服务器 → 页面导入",
-              "note": "服务器正被 push2his 限流（或再次被拒）时的兜底：历史在本机浏览器里慢慢取"}
+              "note": "服务器 push2his 冷却期间，可在本机浏览器导出缺失板块的历史和当日收盘日线。"}
 FIX_SECTOR_INDEX = _fix_server(
     "从 push2his 回填（只插缺的日期）",
     "2026-10-13 实测服务器又能直连 push2his（2026-09-06「出口被拒」那条已过期），"
@@ -676,7 +676,9 @@ def record_no_data_codes(db: Session, codes: Sequence[str], when: date) -> None:
 
 def sector_export_codes(report: Optional[dict]) -> List[str]:
     chk = next((c for c in (report or {}).get("checks", []) if c.get("id") == "sector_index"), None)
-    return [it["code"] for it in (chk or {}).get("items", [])]
+    chk = chk or {}
+    return list(dict.fromkeys([*(chk.get("today_missing_codes") or []),
+                               *(it["code"] for it in chk.get("items") or [])]))
 
 
 def render_export_script(codes: Sequence[str], today: Optional[date] = None) -> str:

@@ -26,7 +26,7 @@ import shutil
 import sys
 import time
 from contextlib import contextmanager, nullcontext
-from datetime import date
+from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -232,13 +232,19 @@ def fix_sector_index(db, a) -> int:
         print(f"收件箱里没有 {a.file}")
         return 2
     from scripts.import_sector_klines import import_file, summarize_import
-    r = import_file(db, str(path), dry_run=not a.apply)
+    now = datetime.now(svc.SH)
+    r = import_file(db, str(path), dry_run=not a.apply, now=now)
     print(summarize_import(r))
     if not a.apply:
         print("试跑（不写库）。数字没问题就确认导入——已有的值一律不覆盖，只补空字段")
         return 0
     if r["added"] == 0 and r["filled"] == 0 and not r["no_data"]:
         print("⚠️ 一行都没写——文件里的数据库里都已经有了，或者文件是空的")
+    if r["unsettled"] and not (r["added"] or r["filled"] or r["no_data"]):
+        print("文件保留在收件箱，请核对行情日期和取数时间。")
+        return 0
+    if r["added"] or r["filled"]:
+        _refresh_sector_quotes(db, market_now=now)
     done = svc.INBOX_DIR / "done"
     done.mkdir(exist_ok=True)
     shutil.move(str(path), str(done / a.file))
@@ -293,10 +299,11 @@ def _backfill_sector_index(db, a) -> int:
     return 0
 
 
-def _refresh_sector_quotes(db) -> None:
+def _refresh_sector_quotes(db, *, market_now=None) -> None:
     """clist 被掐那天，板块涨跌幅还停在旧值。点位补齐了就用它刷新（不发 K 线请求）。"""
     from app.services.sector_index_service import refresh_watched_sector_quotes
-    n = refresh_watched_sector_quotes(db)
+    n = (refresh_watched_sector_quotes(db) if market_now is None
+         else refresh_watched_sector_quotes(db, market_now=market_now))
     print("尚未收盘，板块涨跌幅不刷新" if n is None
           else f"已用板块指数刷新 {n} 个关注板块的涨跌幅和成交额（换手率、市值不在内）")
 

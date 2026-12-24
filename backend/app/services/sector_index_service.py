@@ -60,7 +60,7 @@ def existing_bar_counts(db: Session, codes: Sequence[str]) -> Dict[str, int]:
     return {c: n for c, n in rows}
 
 
-def refresh_watched_sector_quotes(db: Session) -> Optional[int]:
+def refresh_watched_sector_quotes(db: Session, *, market_now: Optional[datetime] = None) -> Optional[int]:
     """
     用板块指数日线刷新关注板块的今日涨幅、近 5/10/20/60 日涨幅和成交额。
 
@@ -77,14 +77,18 @@ def refresh_watched_sector_quotes(db: Session) -> Optional[int]:
     from ..models.sector import Sector
     from ..services.trading_calendar import get_trading_days
 
-    now = probe_market_now() or datetime.now(SH_TZ)
+    now = market_now or probe_market_now() or datetime.now(SH_TZ)
     day = now.date()
     if not bar_is_settled(day, now):
         return None
-    cal = [d for d in (get_trading_days(db, need_through=day) or []) if d <= day]
-    if not cal or cal[-1] != day:
+    # 手工导入用本地日历；即使日历缺当天，也能用当日日线刷新涨幅和成交额。
+    cal = (get_trading_days(db, cached_only=True) if market_now is not None
+           else get_trading_days(db, need_through=day))
+    cal = [d for d in (cal or []) if d <= day]
+    if market_now is None and (not cal or cal[-1] != day):
         return 0
-    anchors = {attr: cal[-1 - n] for n, attr in QUOTE_WINDOWS.items() if len(cal) > n}
+    anchors = {attr: cal[-1 - n] for n, attr in QUOTE_WINDOWS.items()
+               if cal and cal[-1] == day and len(cal) > n}
     sectors = db.query(Sector).filter(Sector.is_watched.is_(True)).all()
     bars: Dict[str, Dict[date, SectorIndexDaily]] = {}
     for r in (db.query(SectorIndexDaily)

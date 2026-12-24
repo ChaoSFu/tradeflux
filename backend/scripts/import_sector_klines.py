@@ -38,7 +38,7 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -46,6 +46,7 @@ from sqlalchemy import or_
 
 from app.database import SessionLocal
 from app.models.market_index import SectorIndexDaily
+from app.services.eastmoney_fetcher import SH_TZ, bar_is_settled
 
 # 已有行里允许补的空字段
 FILLABLE = ("open", "high", "low", "volume", "amount", "pct_change")
@@ -53,7 +54,7 @@ FILLABLE = ("open", "high", "low", "volume", "amount", "pct_change")
 CLOSE_TOLERANCE = 0.0005
 
 
-def import_file(db, path: str, dry_run: bool = False) -> dict:
+def import_file(db, path: str, dry_run: bool = False, *, now: datetime | None = None) -> dict:
     """
     导入一个导出文件。命令行和数据体检页面的「试跑导入 / 确认导入」走的都是这一个函数。
 
@@ -63,7 +64,8 @@ def import_file(db, path: str, dry_run: bool = False) -> dict:
       mismatch       库里有空字段，但收盘对不上，没动
       skipped_exist  库里有且不缺，跳过
     """
-    added = filled = mismatch = skipped_exist = bad = sectors = 0
+    now = now or datetime.now(SH_TZ)
+    added = filled = mismatch = skipped_exist = bad = sectors = unsettled = 0
     no_data = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -78,7 +80,9 @@ def import_file(db, path: str, dry_run: bool = False) -> dict:
                 continue
             sectors += 1
             if not rows:
-                no_data.append(code)
+                # 某次返回空数据，不能把已经有日线的板块从缺口检测里永久排除。
+                if db.query(SectorIndexDaily.id).filter_by(sector_code=code).first() is None:
+                    no_data.append(code)
                 continue
             have = {d for (d,) in db.query(SectorIndexDaily.date)
                     .filter(SectorIndexDaily.sector_code == code).all()}
@@ -95,6 +99,9 @@ def import_file(db, path: str, dry_run: bool = False) -> dict:
                     continue
                 if close <= 0:
                     bad += 1
+                    continue
+                if not bar_is_settled(d, now):
+                    unsettled += 1
                     continue
                 if d in have:
                     row = gaps.get(d)
@@ -122,13 +129,14 @@ def import_file(db, path: str, dry_run: bool = False) -> dict:
                         volume=r.get("volume"), amount=r.get("amount")))
                 n += 1
                 added += 1
+                have.add(d)
             if not dry_run and n:
                 db.commit()
     if not dry_run and no_data:
         from app.services.data_audit_service import record_no_data_codes
         record_no_data_codes(db, no_data, date.today())
     return {"sectors": sectors, "added": added, "filled": filled, "mismatch": mismatch,
-            "skipped_exist": skipped_exist, "bad": bad, "no_data": no_data}
+            "skipped_exist": skipped_exist, "bad": bad, "no_data": no_data, "unsettled": unsettled}
 
 
 def summarize_import(r: dict) -> str:
@@ -138,6 +146,7 @@ def summarize_import(r: dict) -> str:
             + f"｜已存在跳过 {r['skipped_exist']} 行"
             + (f"｜收盘对不上没补 {r['mismatch']} 行" if r["mismatch"] else "")
             + (f"｜解析失败 {r['bad']} 行" if r["bad"] else "")
+            + (f"｜未收盘或未来日期跳过 {r['unsettled']} 行" if r["unsettled"] else "")
             + (f"｜东财没有指数日线 {len(r['no_data'])} 个" if r["no_data"] else ""))
 
 

@@ -41,6 +41,7 @@ export interface AuditCheck {
   counts?: Record<string, number>
   no_data?: string[]
   today_missing?: number
+  today_missing_codes?: string[]
   watched?: number
   min_bars?: number
   first_date?: string

@@ -134,7 +134,7 @@ def fix(check_id: str, apply: bool = False, file: Optional[str] = None):
 
 @router.get("/sector-index/export-script")
 def export_script():
-    """板块指数导出脚本：已填好最新报告里缺历史 / 有洞的关注板块。"""
+    """板块指数导出脚本，包含缺当日收盘点位或历史日线的关注板块。"""
     rep = svc.load_report()
     if rep is None:
         raise HTTPException(status_code=404, detail="还没检测过，先跑一次数据体检")

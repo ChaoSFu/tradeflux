@@ -5,7 +5,7 @@
 - 「那天该有」要有参照：交易日历定交易日，建表之前的日子不算缺；没有日历如实标 warn；
 - 截止日：盘中不含今天，收盘后含今天；
 - 只能当天拍的数据：今天缺 → 可补（重跑日更）；更早缺 → expired，不进待办、不亮红点；
-- 板块指数：历史不足 / 窗口有洞进导出清单；只缺今天那根归日更；东财确认没有的排除；
+- 板块指数：历史不足、窗口有洞和当日收盘点位缺失均进入导出清单；东财确认没有的排除；
 - 导入绝不覆盖已有行；试跑不写库；
 - 一项查挂了不拖垮其余各项；会起任务的接口要登录。
 """
@@ -151,7 +151,7 @@ class Test板块指数:
         assert c["status"] == svc.GAP and c["fix"]["kind"] == "server"
         assert [(it["code"], it["reason"]) for it in c["items"]] == [("BK0002", "历史不足"), ("BK0003", "有洞")]
         assert c["items"][1]["holes"] == ["2026-08-05"]
-        # 只缺今天那根的归日更（板块同步写），不进导出清单；东财没有的排除
+        # 当日缺口单列；生成导出清单时与历史缺口合并。
         assert c["today_missing"] == 1 and c["no_data"] == ["BK0005"]
 
     def test_被限流冷却时补法退回本机导出(self, db, seeded):
@@ -169,8 +169,13 @@ class Test板块指数:
     def test_导出脚本里正好是这些板块(self, db, seeded):
         rep = svc.run_audit(db, now=AFTER_CLOSE, only={"sector_index"})
         js = svc.render_export_script(svc.sector_export_codes(rep), TODAY)
-        assert 'const ALL = ["BK0002", "BK0003"];' in js and "20260911" in js
+        assert 'const ALL = ["BK0006", "BK0002", "BK0003"];' in js and "20260911" in js
         assert not any(p in js for p in ("__CODES__", "__DATE__", "__COUNT__"))
+
+    def test_同时缺当日和历史的板块只导一次(self):
+        rep = {"checks": [{"id": "sector_index", "today_missing_codes": ["BK0002"],
+                           "items": [{"code": "BK0001"}, {"code": "BK0002"}]}]}
+        assert svc.sector_export_codes(rep) == ["BK0002", "BK0001"]
 
     def test_只缺今天那根_收盘后归日更_盘中算齐(self, db):
         _sector(db, "BK0006")
@@ -192,6 +197,7 @@ class Test板块指数:
         db.commit()
         c = svc.run_check(db, "sector_index", now=AFTER_CLOSE)
         assert c["status"] == svc.GAP and c["fix"]["kind"] == "board_meta"
+        assert svc.sector_export_codes({"checks": [c]}) == ["BK0006"]
 
 
 class Test收盘后自动补板块指数:
@@ -273,7 +279,7 @@ class Test导入:
         ]) + "\n", encoding="utf-8")
         r = imp.import_file(db, str(p), dry_run=True)
         assert r == {"sectors": 2, "added": 1, "filled": 0, "mismatch": 0, "skipped_exist": 1,
-                     "bad": 2, "no_data": ["BK0005"]}
+                     "bad": 2, "no_data": ["BK0005"], "unsettled": 0}
         assert db.query(SectorIndexDaily).count() == 1 and svc.load_no_data_codes(db) == {}
 
         assert imp.import_file(db, str(p))["added"] == 1
@@ -281,19 +287,58 @@ class Test导入:
         assert kept.close == 999.0                         # 已有行一律不覆盖
         assert "BK0005" in svc.load_no_data_codes(db)
 
-    def test_收件箱_试跑不动文件_确认后挪到done(self, db):
+    def test_收件箱_试跑不动文件_确认后刷新当日行情并挪到done(self, db, monkeypatch):
+        from app.services import sector_index_service as sis
+        from app.services import trading_calendar as tc
+
+        class Clock:
+            @staticmethod
+            def now(tz):
+                return AFTER_CLOSE.astimezone(tz)
+
+        def unexpected_fetch(*args, **kwargs):
+            pytest.fail("从收件箱补当日行情无需请求外部行情或交易日历")
+
+        monkeypatch.setattr(cli, "datetime", Clock)
+        monkeypatch.setattr(sis, "probe_market_now", unexpected_fetch)
+        monkeypatch.setattr(tc, "get_api_key", unexpected_fetch)
+        _sector(db, "BK0002")
+        _bars(db, "BK0002", [d for d in DAYS[-80:] if d != TODAY])
+        db.commit()
         svc.INBOX_DIR.mkdir(parents=True)
         f = svc.INBOX_DIR / "sector_klines_20260912_2200.jsonl"
-        f.write_text(json.dumps({"code": "BK0002", "rows": [{"date": "2026-09-09", "close": 1.0}]}) + "\n")
+        f.write_text(json.dumps({"code": "BK0002", "rows": [
+            {"date": TODAY.isoformat(), "close": 1020.0, "pct_change": 2.0, "amount": 2e8},
+        ]}) + "\n")
 
         def ns(**kw):
             return argparse.Namespace(**{"file": f.name, "apply": False, **kw})
 
         assert cli.fix_sector_index(db, ns()) == 0
-        assert f.exists() and db.query(SectorIndexDaily).count() == 0
+        assert f.exists() and db.query(SectorIndexDaily).filter_by(date=TODAY).count() == 0
         assert cli.fix_sector_index(db, ns(apply=True)) == 0
         assert not f.exists() and (svc.INBOX_DIR / "done" / f.name).exists()
-        assert db.query(SectorIndexDaily).count() == 1
+        assert db.query(SectorIndexDaily).filter_by(date=TODAY).count() == 1
+        sector = db.query(Sector).filter_by(code="BK0002").one()
+        assert (sector.pct_change_30d, sector.pct_change_5d, sector.amount) == (2.0, 2.0, 2.0)
+        assert svc.run_check(db, "sector_index", now=AFTER_CLOSE)["status"] == svc.OK
+
+    def test_盘中及未来日线不写_已有历史的板块不会因空结果被排除(self, db, tmp_path):
+        _bars(db, "BK0002", [DAYS[-2]])
+        db.commit()
+        p = tmp_path / "x.jsonl"
+        p.write_text("\n".join([
+            json.dumps({"code": "BK0002", "rows": []}),
+            json.dumps({"code": "BK0002", "rows": [
+                {"date": TODAY.isoformat(), "close": 1.0},
+                {"date": (TODAY + timedelta(days=1)).isoformat(), "close": 1.0},
+            ]}),
+        ]))
+        r = imp.import_file(db, str(p), now=INTRADAY)
+        assert r["added"] == 0 and r["unsettled"] == 2 and not r["no_data"]
+        assert svc.load_no_data_codes(db) == {}
+        r = imp.import_file(db, str(p), now=AFTER_CLOSE)
+        assert r["added"] == 1 and r["unsettled"] == 1
 
     def test_收件箱以外的文件不认(self, db):
         assert cli.fix_sector_index(db, argparse.Namespace(file="../etc/passwd.jsonl", apply=False)) == 2
@@ -364,9 +409,9 @@ class Test接口:
         r = client.post("/admin/data-audit/fix/sector_index", params={"file": "../x.jsonl"}, headers=_auth())
         assert r.status_code == 400
 
-    def test_导出脚本用的是报告里的板块(self, db, client):
+    def test_导出脚本用的是报告里只缺当日的板块(self, db, client):
         _sector(db, "BK0002")
-        _bars(db, "BK0002", DAYS[-5:])
+        _bars(db, "BK0002", DAYS[-80:-1])
         db.commit()
         svc.save_report(svc.run_audit(db, now=AFTER_CLOSE, only={"sector_index"}))
         r = client.get("/admin/data-audit/sector-index/export-script", headers=_auth())
