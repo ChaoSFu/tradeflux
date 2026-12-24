@@ -1,7 +1,7 @@
 # TradeFlux Memory Index
 
 - [TradeFlux Project](project_tradeflux.md) — Full-stack A-share trading platform: stack, run commands, engine locations, Python 3.13 pydantic-core pin
-- [Git Workflow](feedback_git_workflow.md) — 只在用户明确要求时才 commit/push，不自动提交
+- [Git Workflow](feedback_git_workflow.md) — 代码改动验证后默认提交本地并推送 GitHub
 
 ## 关键运行命令
 
