@@ -4,7 +4,7 @@
 用户定的取数原则：**用好 prompt 接口，尽量少拿实时接口取数，一个接口不要过分调用**。起因是东财 push2 的
 全市场行情列表（clist，58 页翻一遍、一天四五次重试）被限流，生产 IP 从 11-19 起每次第 1 页就 502。
 
-这里管四件事，所有选股请求都必须走 `search()`：
+这里管四件事，个股和板块选股请求共用 `_post_search()`：
   · **每次任务的调用上限**（2026-11-26 用户定：一次任务 20 次以内）：见 start_task。
   · **跨进程节流**：日更子进程、网站进程、大市值同步子进程共用一个文件锁，任意两次请求至少隔
     MIN_INTERVAL_S 秒——并发提交也会排队，不会同一秒打出去好几个。
@@ -33,6 +33,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 import httpx
 
 URL = "https://np-tjxg-g.eastmoney.com/api/smart-tag/stock/v3/pw/search-code"
+BOARD_URL = "https://np-tjxg-g.eastmoney.com/api/smart-tag/bkc/v3/pw/search-code"
 XC_ID = "xc11bd34d6790101033c"
 FINGERPRINT = "a3b5b577646954c0a1ff47146894e3d1"
 HEADERS = {
@@ -217,22 +218,39 @@ def _body(keyword: str, page_no: int, page_size: int, xc_id: str, fingerprint: s
     }
 
 
-def search(keyword: str, *, page_no: int = 1, page_size: int = PAGE_SIZE, xc_id: str = XC_ID,
-           fingerprint: str = FINGERPRINT, timeout: float = TIMEOUT_S) -> dict:
-    """问一页。返回 result（{total, dataList, columns}）。失败抛 PromptError。"""
+def _post_search(keyword: str, *, url: str, headers: dict, body: dict, timeout: float) -> dict:
     from .eastmoney_fetcher import json_or_explain
     _take(keyword)          # 超过本次任务上限就不发，抛 PromptBudgetExceeded
     _throttle()
     try:
-        resp = httpx.post(URL, headers=HEADERS, json=_body(keyword, page_no, page_size, xc_id, fingerprint),
-                          timeout=timeout)
+        resp = httpx.post(url, headers=headers, json=body, timeout=timeout)
         resp.raise_for_status()
         data = json_or_explain(resp, "东财选股 ")
     except Exception as e:  # noqa: BLE001
         _note_outcome(e)
-        raise PromptError(f"选股接口第 {page_no} 页失败（{type(e).__name__}: {str(e)[:120]}）") from e
+        raise PromptError(f"选股接口第 {body['pageNo']} 页失败（{type(e).__name__}: {str(e)[:120]}）") from e
     _note_outcome(None)
+    return data
+
+
+def search(keyword: str, *, page_no: int = 1, page_size: int = PAGE_SIZE, xc_id: str = XC_ID,
+           fingerprint: str = FINGERPRINT, timeout: float = TIMEOUT_S) -> dict:
+    """问一页。返回 result（{total, dataList, columns}）。失败抛 PromptError。"""
+    data = _post_search(keyword, url=URL, headers=HEADERS,
+                        body=_body(keyword, page_no, page_size, xc_id, fingerprint), timeout=timeout)
     return (data.get("data") or {}).get("result") or {}
+
+
+def search_board_quotes(codes: Sequence[str]) -> dict:
+    """板块模式，按代码问一批，保留外层 quoteTime、indicatorDataReady 供落库校验。"""
+    if not 1 <= len(codes) <= CODES_PER_QUERY or any(not re.fullmatch(r"BK[0-9]{4}", c) for c in codes):
+        raise ValueError(f"每批需要 1–{CODES_PER_QUERY} 个 BK 板块代码")
+    keyword = ("板块代码是" + "或".join(codes)
+               + "；开盘价、最高价、最低价、收盘价、涨跌幅、成交量、成交额")
+    body = _body(keyword, 1, PAGE_SIZE, XC_ID, FINGERPRINT)
+    body.pop("xcId")  # 实测板块请求不依赖页面保存的条件查询 ID
+    return _post_search(keyword, url=BOARD_URL, headers={**HEADERS, "curpage": "bkResult"},
+                        body=body, timeout=TIMEOUT_S)
 
 
 def search_all(keyword: str, *, page_size: int = PAGE_SIZE, max_pages: int = MAX_PAGES, xc_id: str = XC_ID,

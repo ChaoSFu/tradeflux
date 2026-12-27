@@ -15,6 +15,7 @@ from app.models.market_index import SectorIndexDaily
 from app.models.sector import Sector, StockSectorRelation
 from app.models.stock import Stock, StockDailySnapshot
 from app.services import eastmoney_fetcher as ef
+from app.services import prompt_api, sector_prompt
 from scripts import sync_boards as sb
 
 FRI = date(2026, 11, 27)
@@ -44,6 +45,7 @@ def env(db, monkeypatch):
         calls["count"].append(code)
         return 30 if state["count_ok"] else -1
     monkeypatch.setattr(sb, "_fetch_board_stock_count", fake_count)
+    monkeypatch.setattr(sector_prompt, "fetch_close_batch", lambda *a: pytest.fail("意外的板块选股请求"))
     return calls, state
 
 
@@ -116,6 +118,50 @@ class TestBoardMetadata:
         state["list"] = "failed"
         sb.sync_board_metadata(db, update_stock_count=True)
         assert calls["list"] == ["概念板块"] and calls["count"] == []
+
+    def test_只补关注板块缺点位_保留原区间和成份股数据(self, db, env, monkeypatch):
+        _watched(db, 1)
+        db.add(Sector(code="BK0002", name="乙", is_watched=True, turnover_rate=2.1,
+                      stock_count=30, pct_change_20d=5.1))
+        db.add(Sector(code="BK0003", name="丙"))
+        db.commit()
+        _, state = env
+        state["list"] = "partial"
+
+        def fetch(codes, day):
+            assert codes == ["BK0002"] and day == FRI
+            return {"BK0002": {"f2": 1400, "f3": -1.23, "f6": 12e8, "f20": 50e8}}
+
+        monkeypatch.setattr(sector_prompt, "fetch_close_batch", fetch)
+        sb.sync_board_metadata(db, update_stock_count=False)
+        bar = db.query(SectorIndexDaily).filter_by(sector_code="BK0002").one()
+        assert (bar.date, bar.close, bar.pct_change, bar.amount) == (FRI, 1400, -1.23, 12e8)
+        sector = db.query(Sector).filter_by(code="BK0002").one()
+        assert (sector.amount, sector.total_market_cap, sector.pct_change_30d) == (12, 50, -1.23)
+        assert (sector.turnover_rate, sector.pct_change_20d, sector.stock_count) == (2.1, 5.1, 30)
+        assert sb._index_missing == 0
+        sb.sync_board_metadata(db, update_stock_count=False)
+        assert env[0]["list"] == ["概念板块", "行业板块", "地区板块"]  # 重跑无需请求
+
+    def test_只补剩余预算内的批次_失败即停(self, db, env, monkeypatch):
+        _, state = env
+        state["list"] = "failed"
+        _watched(db, 3, with_bar=False)
+        monkeypatch.setattr(prompt_api, "CODES_PER_QUERY", 1)
+        calls = []
+
+        def fetch(codes, day):
+            calls.append(codes)
+            if codes == ["BK0001"]:
+                return {"BK0001": {"f2": 1000, "f3": 0}}
+            raise prompt_api.PromptError("HTTP 502")
+
+        monkeypatch.setattr(sector_prompt, "fetch_close_batch", fetch)
+        sb.sync_board_metadata(db, update_stock_count=False, prompt_max_batches=0)
+        assert calls == []
+        sb.sync_board_metadata(db, update_stock_count=False, prompt_max_batches=3)
+        assert calls == [["BK0001"], ["BK0002"]]
+        assert sb._index_missing == 2
 
     def test_成份股数量只拉关注板块_开头连着失败就停(self, db, env):
         calls, state = env

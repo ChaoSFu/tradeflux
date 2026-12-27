@@ -2763,7 +2763,9 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
             from scripts.sync_boards import run_sync_boards
             # 成份股数量不是每天要的，周六全量同步更新就够；F10 关联只拉新面孔（2026-11-29）。
             # 定时日更只在这里拉一次板块列表——调度器原来接着在网站进程里再拉一遍（meta_only），已去掉
-            run_sync_boards(stock_count=False, relations_only_new=True)
+            # 股票与板块共用选股主机；延用上一阶段预算，股票优先。
+            prompt_max_batches = 0 if not _pt or _pt.get("tripped") else _pt["limit"] - _pt["used"]
+            run_sync_boards(stock_count=False, relations_only_new=True, prompt_max_batches=prompt_max_batches)
         except Exception as e:
             print(f"[sync_boards] 板块同步失败（不影响主流程）: {e}")
 

@@ -247,8 +247,18 @@ GET https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=90.BK0832&klt=10
   只有收盘，空字段由 `import_sector_klines` 从导出文件补（收盘对得上才补，已有值不覆盖）。
   读这张表的：板块趋势 / 主升板块雷达（`docs/SECTOR_MAINLINE.md`）
 
+**当日收盘兜底**：`POST https://np-tjxg-g.eastmoney.com/api/smart-tag/bkc/v3/pw/search-code`。
+网页的 `type=bk` 对应 API 路径的 `bkc`，和个股版共用节流，无需 Cookie 或页面查询 ID。
+实测问句「板块代码是BK1104或BK0812；开盘价、最高价、最低价、收盘价、涨跌幅、成交量、成交额」
+可以合并到每批 100 个代码。Clist 结束后，只查缺收盘点位的关注板块，单轮最多 4 次，失败即停；
+定时日更还受个股选股剩余预算限制。板块选股的量是股，入库除以 100 对齐日线的手；
+其成交量、成交额、总市值可能已按万或亿舍入，已有日线不会被覆盖。
+
+落库前同时核对市场已收盘、响应 `quoteTime` 及行情列 `dateMsg`。历史日期写进问句
+仍可能返回最新行情，所以这条路不用于历史回填，也不维护板块目录、成份股数量或关联。
+
 代码：`app/services/eastmoney_fetcher.fetch_sector_kline()` /
-`app/services/sector_index_service.py`
+`app/services/sector_index_service.py` / `app/services/sector_prompt.py`
 
 ## 二、评估过但**没有采用**
 

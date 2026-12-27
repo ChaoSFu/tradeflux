@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.database import SessionLocal, init_db
 from app.models.sector import Sector, StockSectorRelation
 from app.models.stock import Stock, StockDailySnapshot
-from app.services.eastmoney_fetcher import _warmed_client, fetch_stock_bk_codes
+from app.services.eastmoney_fetcher import _warmed_client, fetch_stock_bk_codes, json_or_explain
 
 BASE_URL = "https://push2delay.eastmoney.com/api/qt"
 
@@ -126,7 +126,8 @@ def _fetch_boards_by_fs(fs_code: str, label: str,
                     headers=_HTTP_HEADERS,
                     timeout=10,
                 )
-                data = resp.json()
+                resp.raise_for_status()
+                data = json_or_explain(resp, "东财板块列表 ")
                 break
             except Exception as e:
                 wait = (attempt + 1) * 3
@@ -299,9 +300,60 @@ def _quotes_current(db, day) -> tuple[bool, str]:
 # 成份股数量（周六全量 / 手动全量才拉）：只拉关注板块、低并发；开头连着这么多个都失败就判接口不通、停手
 _COUNT_WORKERS = 3
 _COUNT_FAIL_FAST = 10
+_PROMPT_BOARD_MAX_BATCHES = 4  # 每批最多 100；不翻全市场，不对失败的请求重试
 
 
-def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False) -> tuple[int, int]:
+def _fill_missing_board_closes(db, day: date, max_batches: int) -> int:
+    from app.services import prompt_api, sector_prompt
+    from app.services.data_audit_service import load_no_data_codes
+
+    missing = _unwritten_index_points(db, day) - set(load_no_data_codes(db))
+    if not missing:
+        return 0
+    sectors = {s.code: s for s in db.query(Sector).filter(Sector.code.in_(missing)).all()
+               if s.code.startswith("BK") and len(s.code) == 6 and s.code[2:].isascii() and s.code[2:].isdigit()}
+    if not sectors:
+        return 0
+    if max_batches <= 0:
+        print("  [板块选股] 日更选股接口已熔断或预算用完，本次跳过")
+        return 0
+
+    codes = sorted(sectors)
+    page_size = prompt_api.CODES_PER_QUERY
+    filled = 0
+    print(f"  [板块选股] 补 {day} 收盘：{len(codes)} 个关注板块，最多 {max_batches} 批")
+    for i in range(0, min(len(codes), max_batches * page_size), page_size):
+        batch = codes[i:i + page_size]
+        try:
+            quotes = sector_prompt.fetch_close_batch(batch, day)
+        except prompt_api.PromptError as exc:
+            print(f"  [板块选股] 第 {i // page_size + 1} 批失败，停止后续请求：{exc}")
+            break
+        still_missing = _unwritten_index_points(db, day)
+        written = 0
+        for code, board in quotes.items():
+            if code not in still_missing:
+                continue
+            if not _upsert_sector_index_bar(db, board, code, day, settled=True):
+                continue
+            sector = sectors[code]
+            sector.pct_change_30d = round(board["f3"], 2)
+            for field, key, scale, places in (
+                ("amount", "f6", 1e8, 2), ("turnover_rate", "f8", 1, 4),
+                ("total_market_cap", "f20", 1e8, 2),
+            ):
+                v = board.get(key)
+                if v is not None and v >= 0:
+                    setattr(sector, field, round(v / scale, places))
+            written += 1
+        db.commit()
+        filled += written
+        print(f"  [板块选股] 第 {i // page_size + 1} 批补齐 {written}/{len(batch)} 个")
+    return filled
+
+
+def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False,
+                        prompt_max_batches: int = _PROMPT_BOARD_MAX_BATCHES) -> tuple[int, int]:
     """
     第1步：同步全量板块元数据。
     update_stock_count=True：额外拉关注板块的成份股数量（全量同步时使用）。
@@ -322,7 +374,8 @@ def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False
     # 收没收盘用市场自己的时间判（比本机时钟可靠，也不用硬编码15:00和半日市）。
     # 只问一次，下面几百个板块共用。探测失败退回本机时钟并明说。
     # 周末市场时钟停在周五收盘，_today 就是周五
-    _now = probe_market_now()
+    market_now = probe_market_now()
+    _now = market_now
     if _now is None:
         _now = _dt.now(SH_TZ)
         print(f"  市场时间探测失败，退回本机时钟 {_now:%H:%M:%S}（板块当日点位可能被跳过）")
@@ -381,11 +434,15 @@ def sync_board_metadata(db, update_stock_count: bool = True, force: bool = False
     _index_missing = 0
     if _settled:
         if not current:
-            print(f"  板块指数当日点位: {bar_count} 个（RS_sector 基准，零新增请求）")
+            print(f"  板块指数当日点位: clist 写入 {bar_count} 个（RS_sector 基准，零新增请求）")
+            # 只有市场时间可信，才允许把「最新行情」当成目标日收盘来补。
+            if market_now is not None:
+                updated_count += _fill_missing_board_closes(
+                    db, _today, min(_PROMPT_BOARD_MAX_BATCHES, prompt_max_batches))
         _index_missing = len(_unwritten_index_points(db, _today))
         if _index_missing:
             print(f"  ❌ 板块指数当日点位没写全：{_index_missing} 个关注板块缺今天那根"
-                  f"（东财 clist 被掐），收盘后日更会走 push2his 回填")
+                  f"，收盘后定时日更会尝试走 push2his 回填")
     else:
         print(f"  尚未收盘，跳过板块指数当日点位——盘中的 f2 不是收盘点位，"
               f"写进去就是让盘中值冒充收盘")
@@ -650,6 +707,7 @@ def run_sync_boards(
     stock_count: bool = True, # 日更传 False：成份股数量周六全量同步更新就够
     relations_only_new: bool = False,  # 日更传 True：F10 只拉新面孔，见 sync_stock_sector_relations
     force: bool = False,      # 库里已是最新收盘数据也照拉板块列表，见 _quotes_current
+    prompt_max_batches: int = _PROMPT_BOARD_MAX_BATCHES,
 ) -> None:
     from datetime import datetime
     today = date.today().isoformat()
@@ -674,7 +732,7 @@ def run_sync_boards(
             t0 = time.time()
             _count = stock_count and not meta_only
             print(f"\n[步骤1] 板块元数据同步（update_stock_count={'是' if _count else '否'}）...")
-            sync_board_metadata(db, update_stock_count=_count, force=force)
+            sync_board_metadata(db, update_stock_count=_count, force=force, prompt_max_batches=prompt_max_batches)
             elapsed = time.time() - t0
             print(f"  ✅ 板块元数据完成，耗时 {elapsed:.1f}s")
             steps.append(("板块元数据", elapsed))
