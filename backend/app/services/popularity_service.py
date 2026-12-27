@@ -314,12 +314,12 @@ def _effect(changes: list[float], total: int, suspended: int = 0) -> dict:
             "loss_over_5_pct": round(100 * sum(p < -5 for p in changes) / n, 1) if n else None}
 
 
-def archive_date_state(db: Session, now: datetime | None = None):
+def archive_date_state(db: Session, now: datetime | None = None, *, close_at=(15, 30)):
     now = now or datetime.now(SH_TZ)
     if now.tzinfo is not None:
         now = now.astimezone(SH_TZ)
     # 与收盘后日更/体检同一口径；不猜没有日历/快照支持的交易日。
-    cutoff = now.date() if (now.hour, now.minute) >= (15, 30) else now.date() - timedelta(days=1)
+    cutoff = now.date() if (now.hour, now.minute) >= close_at else now.date() - timedelta(days=1)
     calendar = get_trading_days(db, cached_only=True) or []
     latest = next(iter(recent_sessions(db, cutoff, 1)), None)
     # 周末应核对至最近工作日，节假日只有日历覆盖后才能断定。
@@ -328,7 +328,8 @@ def archive_date_state(db: Session, now: datetime | None = None):
         boundary -= timedelta(days=1)
     behind = not calendar or calendar[-1] < boundary
     confirmed = not behind or (latest is not None and latest >= boundary)
-    return {"target": latest if confirmed else None, "cutoff": cutoff, "calendar_behind": behind}
+    return {"target": latest if confirmed else None, "latest_local": latest,
+            "cutoff": cutoff, "calendar_behind": behind}
 
 
 def target_archive_day(db: Session, now: datetime | None = None) -> date | None:

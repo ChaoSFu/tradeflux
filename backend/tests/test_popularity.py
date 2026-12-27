@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from app.models.market_index import SectorIndexDaily
+from app.models.market_index import IndexDailySnapshot, SectorIndexDaily
 from app.models.popularity import (
     PopularityArchive, PopularityQuoteDaily, PopularityRequestDaily, PopularityStockDaily, PopularityStockSectorDaily,
 )
@@ -540,6 +540,60 @@ def test_backfill_check_is_read_only(db, monkeypatch, capsys):
     monkeypatch.setattr(service.prompt_api.httpx, "post", lambda *a, **kw: pytest.fail("--check 不发请求"))
     assert backfill_popularity.main(["--date", TODAY.isoformat(), "--check"]) == 0
     assert "榜单完整" in capsys.readouterr().out and db.query(PopularityRequestDaily).count() == 0
+
+
+@pytest.mark.parametrize("hour,minute,expected", [(14, 59, DAYS[-2]), (15, 0, TODAY)])
+def test_backfill_check_defaults_to_latest_session_even_if_rank_missing(db, monkeypatch, capsys, hour, minute, expected):
+    from contextlib import nullcontext
+    from scripts import backfill_popularity
+
+    now = datetime.combine(TODAY, datetime.min.time(), tzinfo=service.SH_TZ).replace(hour=hour, minute=minute)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    complete(db, DAYS[-2])
+    db.commit()
+    monkeypatch.setattr(backfill_popularity, "datetime", FrozenDatetime)
+    monkeypatch.setattr(backfill_popularity, "SessionLocal", lambda: nullcontext(db))
+    monkeypatch.setattr(backfill_popularity, "update_lock", lambda hold: nullcontext())
+    monkeypatch.setattr(backfill_popularity, "init_db", lambda: pytest.fail("不应写库"))
+    monkeypatch.setattr(backfill_popularity, "probe_market_now", lambda: pytest.fail("不应探测行情"))
+    monkeypatch.setattr(service.prompt_api.httpx, "post", lambda *a, **kw: pytest.fail("不应发请求"))
+    assert backfill_popularity.main(["--check"]) == 0
+    output = capsys.readouterr().out
+    assert f"自动选择最近已收盘交易日 {expected}" in output
+    assert ("缺完整榜" if expected == TODAY else "榜单完整") in output
+    with pytest.raises(SystemExit, match="2"):
+        backfill_popularity.main([])
+
+
+@pytest.mark.parametrize("hour,minute,offset,expected", [
+    (14, 59, 0, DAYS[-2]), (15, 0, 0, TODAY), (10, 0, 2, TODAY),
+])
+def test_recap_export_auto_uses_latest_local_index_day(db, monkeypatch, tmp_path, hour, minute, offset, expected):
+    import json
+    import zipfile
+    from pathlib import Path
+    import sqlalchemy
+    import export_tradeflux_market_recap as exports
+
+    for day in DAYS[-3:]:
+        db.add(IndexDailySnapshot(index_code="000001", date=day, close=3000.0))
+    db.add(IndexDailySnapshot(index_code="000001", date=TODAY + timedelta(days=1), close=None))
+    db.commit()
+    engine = db.get_bind()
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda *args, **kwargs: engine)
+    monkeypatch.setattr(engine, "dispose", lambda: None)
+    monkeypatch.chdir(Path(exports.__file__).parent)
+    now = datetime(TODAY.year, TODAY.month, TODAY.day, hour, minute, tzinfo=exports.SH) + timedelta(days=offset)
+    exports.main(["--sessions", "2", "--skip-parquet", "--out", str(tmp_path)], now=now)
+    bundle, = tmp_path.glob("*.zip")
+    with zipfile.ZipFile(bundle) as z:
+        manifest = json.loads(z.read("export_manifest.json"))
+    assert manifest["target_date"] == expected.isoformat() and expected.isoformat() in bundle.name
 
 
 def test_relative_strength_requires_exact_settled_window(db):

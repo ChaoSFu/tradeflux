@@ -261,20 +261,21 @@ def extract_parquet(src, dst, start, end):
             "columns": columns}
 
 
-def main():
+def main(argv=None, *, now=None):
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--date", type=date.fromisoformat, default=datetime.now(SH).date(),
-                    help="Target trading date YYYY-MM-DD, default Shanghai today")
+    ap.add_argument("--date", type=date.fromisoformat,
+                    help="Target trading date YYYY-MM-DD; defaults to the latest closed session with a local Shanghai index daily bar")
     ap.add_argument("--sessions", type=int, default=70, help="History trading sessions including target")
     ap.add_argument("--out", type=Path, default=Path("exports"), help="ZIP output directory")
     ap.add_argument("--include-plan", action="store_true", help="Include only own previous locked market plan fields")
     ap.add_argument("--fetch-recent", action="store_true", help="Use existing Fuyao API/cache to get 10-day dump; may consume quota")
     ap.add_argument("--skip-parquet", action="store_true", help="Skip full-market local parquet")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if not 2 <= args.sessions <= 180:
         ap.error("--sessions must be between 2 and 180")
-    today = datetime.now(SH)
-    if args.date > today.date() or (args.date == today.date() and today.time() < time(15, 0)):
+    today = (now or datetime.now(SH)).astimezone(SH)
+    cutoff = today.date() if today.time() >= time(15, 0) else today.date() - timedelta(days=1)
+    if args.date and args.date > cutoff:
         ap.error("Target date has not closed yet.")
     root = Path.cwd()
     if not (root / "app" / "config.py").is_file():
@@ -287,8 +288,7 @@ def main():
     engine = create_engine(settings.DATABASE_URL, echo=False, pool_pre_ping=True)
     args.out.mkdir(parents=True, exist_ok=True)
     stamp = today.strftime("%Y%m%d_%H%M%S")
-    outzip = args.out / f"tradeflux_market_recap_{args.date.isoformat()}_{stamp}.zip"
-    manifest = {"schema_checked_commit": CHECKED_COMMIT, "target_date": args.date,
+    manifest = {"schema_checked_commit": CHECKED_COMMIT,
                 "exported_at_shanghai": today, "tables": [], "parquet": [], "notes": SCOPE_NOTES,
                 "call_external_api_requested": bool(args.fetch_recent)}
     with tempfile.TemporaryDirectory(prefix="tradeflux_recap_") as tmp:
@@ -306,14 +306,19 @@ def main():
                     return Table(name, md, autoload_with=conn, resolve_fks=False)
                 idx = tbl("index_daily_snapshots")
                 days = list(conn.execute(select(idx.c.date).where(
-                    idx.c.index_code == "000001", idx.c.date <= args.date,
+                    idx.c.index_code == "000001", idx.c.date <= (args.date or cutoff),
                     idx.c.close.is_not(None)).distinct().order_by(idx.c.date.desc())
                     .limit(args.sessions)).scalars())
                 days = [date.fromisoformat(d) if isinstance(d, str) else d for d in days]
+                if args.date is None and days:
+                    args.date = days[0]
+                    print(f"自动选择最近有本地上证指数日线的已收盘交易日：{args.date}")
                 if not days or days[0] != args.date:
                     latest = days[0].isoformat() if days else "none"
-                    raise SystemExit(f"No target-day Shanghai index data; last available <= target: {latest}. "
+                    raise SystemExit(f"No target-day Shanghai index data; last available <= {args.date or cutoff}: {latest}. "
                                      "Check the completed daily update or specify an actual trading date.")
+                outzip = args.out / f"tradeflux_market_recap_{args.date.isoformat()}_{stamp}.zip"
+                manifest["target_date"] = args.date
                 start, previous = days[-1], days[1] if len(days) > 1 else None
                 manifest.update({"start_date": start, "previous_trade_date": previous,
                                  "requested_sessions": args.sessions, "available_sessions": len(days),

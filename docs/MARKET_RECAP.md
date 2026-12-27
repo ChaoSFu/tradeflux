@@ -143,13 +143,14 @@ Postgres 事务会回滚，不连累后面的模块）。
 （Top200/50/20 及昨榜反馈、样本覆盖、新进/退出数）。前日无完整榜或导出日缺榜时保留空值和状态。
 均涨幅、上涨率只使用有效涨幅，停牌与未知不算平盘。
 
-在生产服务器的 `backend` 目录，填入需要复盘的实际收盘交易日：
+在生产服务器的 `backend` 目录，默认导出最近一个有本地上证指数日线的已收盘交易日：
 
 ```bash
-.venv/bin/python export_tradeflux_market_recap.py --date YYYY-MM-DD --sessions 20 --skip-parquet
+.venv/bin/python export_tradeflux_market_recap.py --sessions 20 --skip-parquet
 ```
 
-默认不请求外部接口；不带 `--skip-parquet` 可同时带上已有本地日 K 分片。
+北京时间 15:00 前排除当天，命令会打印实际选中的日期。查指定日期可加 `--date YYYY-MM-DD`；
+指定日缺指数不改选旧日。默认不请求外部接口；不带 `--skip-parquet` 可同时带上已有本地日 K 分片。
 
 V3 另导出 `popularity_sector_membership.csv`（当日匹配和未匹配记录）、`popularity_sector_daily.csv`
 （主板块/概念两种分组、样本、核心标签及可比的迁移）、`popularity_cohort_outcome.csv`
