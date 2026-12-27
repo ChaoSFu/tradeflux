@@ -20,6 +20,7 @@ import {
   LogIn, LogOut, User, Lock, RefreshCw, Stethoscope,
 } from 'lucide-react'
 import { fetchAuditReport } from '@/api/dataAudit'
+import { SourceLimitNotice, SOURCE_LIMITS_QUERY_KEY, useSourceLimits } from '@/components/common/SourceLimitNotice'
 import { cn } from '@/utils/cn'
 import { useAuthStore } from '@/store/auth'
 import { LoginModal } from '@/components/auth/LoginModal'
@@ -205,6 +206,9 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
   // ── 每日更新任务 ────────────────────────────────────────────────────────────
   const [updatePolling, setUpdatePolling] = useState(false)
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
+  const [syncPolling, setSyncPolling] = useState(false)
+  const sourceLimits = useSourceLimits(open || updatePolling || syncPolling)
+  const sourceLimited = Boolean(sourceLimits.cooldown || sourceLimits.quota)
 
   useEffect(() => {
     if (!updatePolling) return
@@ -215,6 +219,7 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
         if (s.status !== 'running') {
           setUpdatePolling(false)
           if (s.status === 'done') qc.invalidateQueries()
+          else qc.invalidateQueries({ queryKey: SOURCE_LIMITS_QUERY_KEY })
           // 更新完成后刷新持久化状态
           fetchLastUpdateStatus().then(setLastUpdate).catch(() => {})
         }
@@ -224,7 +229,6 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
   }, [updatePolling, qc])
 
   // ── 板块同步任务 ────────────────────────────────────────────────────────────
-  const [syncPolling, setSyncPolling] = useState(false)
   const [syncStatus, setSyncStatus] = useState<UpdateStatus | null>(null)
   const [schedulerStatus, setSchedulerStatus] = useState<SchedulerStatus | null>(null)
   const [lastUpdate, setLastUpdate] = useState<LastUpdateStatus | null>(null)
@@ -250,11 +254,15 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
       try {
         const s = await fetchSyncBoardsStatus()
         setSyncStatus(s)
-        if (s.status !== 'running') setSyncPolling(false)
+        if (s.status !== 'running') {
+          setSyncPolling(false)
+          qc.invalidateQueries({ queryKey: SOURCE_LIMITS_QUERY_KEY })
+          if (s.status === 'done') qc.invalidateQueries({ queryKey: ['data-audit-report'] })
+        }
       } catch { setSyncPolling(false) }
     }, 1000)
     return () => clearInterval(id)
-  }, [syncPolling])
+  }, [syncPolling, qc])
 
   // ── 关闭菜单（点击外部）────────────────────────────────────────────────────
   useEffect(() => {
@@ -395,6 +403,18 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
       )}
 
       {/* 数据源 API 降级告警（常驻可见，提示数据可能不完整/过时） */}
+      {sourceLimited && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="flex items-center gap-1 rounded border border-warn/40 bg-warn/10 px-2 py-0.5 text-[10px] text-warn hover:bg-warn/20"
+          aria-expanded={open}
+          title="查看影响范围和最早重试时间"
+        >
+          <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+          {sourceLimits.cooldown ? '选股限流' : '板块选股达限'}
+        </button>
+      )}
       {degraded && !anyRunning && (
         <div
           className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded border text-warn border-warn/40 bg-warn/10 cursor-help"
@@ -464,6 +484,12 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
               >
                 去登录
               </button>
+            </div>
+          )}
+
+          {sourceLimited && (
+            <div className="mx-3 my-2">
+              <SourceLimitNotice limits={sourceLimits} />
             </div>
           )}
 

@@ -27,7 +27,7 @@ import re
 import string
 import threading
 import time
-from datetime import date, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -220,18 +220,21 @@ _local_cooldown = 0.0
 def _reserve_board_window() -> None:
     """持有共用节流锁时调用。失败的实发请求也用额度。"""
     now = time.time()
-    path = f"{LOCK_PATH}.board-window"
-    try:
-        with open(path, encoding="ascii") as fd:
-            recent = [t for t in (float(s) for s in fd.read().split()) if t > now - BOARD_WINDOW_S]
-    except FileNotFoundError:
-        recent = []
+    recent = _read_board_window(now)
     if len(recent) >= BOARD_WINDOW_LIMIT:
         wait = math.ceil((min(recent) + BOARD_WINDOW_S - now) / 60)
         raise PromptBudgetExceeded(f"板块选股近 30 分钟已达 {BOARD_WINDOW_LIMIT} 次，"
                                    f"约 {wait} 分钟后恢复，本次未发请求")
-    with open(path, "w", encoding="ascii") as fd:
+    with open(f"{LOCK_PATH}.board-window", "w", encoding="ascii") as fd:
         fd.write(" ".join(str(t) for t in [*recent, now]))
+
+
+def _read_board_window(now: float) -> list[float]:
+    try:
+        with open(f"{LOCK_PATH}.board-window", encoding="ascii") as fd:
+            return [t for t in (float(s) for s in fd.read().split()) if t > now - BOARD_WINDOW_S]
+    except FileNotFoundError:
+        return []
 
 
 def _check_cooldown(until: float) -> None:
@@ -246,6 +249,36 @@ def _read_cooldown() -> float:
             return float(fd.read().strip())
     except (FileNotFoundError, ValueError):
         return 0.0
+
+
+def rate_limit_status() -> dict:
+    """前端只读状态：读取同一份跨进程保护记录，不请求行情、不预留额度。"""
+    import fcntl
+
+    now = time.time()
+    until = _local_cooldown
+    recent = []
+    try:
+        with open(LOCK_PATH, "r", encoding="ascii") as fd:
+            fcntl.flock(fd, fcntl.LOCK_SH)
+            # 等锁时可能已产生新状态，以获得锁后的时间为准。
+            now = time.time()
+            until = max(_local_cooldown, _read_cooldown())
+            recent = _read_board_window(now)
+    except FileNotFoundError:
+        pass  # 还没有发过请求，不创建状态文件
+
+    def iso(stamp: float) -> str:
+        return datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat()
+
+    return {
+        "cooldown_until": iso(until) if until > now else None,
+        "board_quota": {
+            "used": len(recent), "limit": BOARD_WINDOW_LIMIT, "window_seconds": BOARD_WINDOW_S,
+            "retry_at": iso(sorted(recent)[len(recent) - BOARD_WINDOW_LIMIT] + BOARD_WINDOW_S)
+            if len(recent) >= BOARD_WINDOW_LIMIT else None,
+        },
+    }
 
 
 def _set_rate_limit_cooldown(retry_after: str) -> float:

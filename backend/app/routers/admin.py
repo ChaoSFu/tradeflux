@@ -19,6 +19,17 @@ from app.auth import require_auth
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
+@router.get("/source-limits")
+def get_source_limits():
+    """供更新菜单和体检页显示选股保护状态。不向东财发请求。"""
+    from app.services.prompt_api import rate_limit_status
+
+    try:
+        return rate_limit_status()
+    except (OSError, ValueError, OverflowError):
+        raise HTTPException(status_code=503, detail="暂时无法读取选股限流状态") from None
+
+
 # ── 选股 API prompt 配置（强势池 / 涨跌停池）──────────────────────────────────
 class PoolPromptUpdate(BaseModel):
     strong_pool_keyword: Optional[str] = None  # None=不改；空字符串=恢复默认

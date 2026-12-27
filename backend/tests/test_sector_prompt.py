@@ -117,6 +117,51 @@ def test_board_window_counts_requests_even_across_task_restarts(monkeypatch, tmp
         prompt_api.finish_task()
 
 
+def test_source_limits_endpoint_reports_cooldown_and_quota_without_sending(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.routers.admin import router
+
+    now = [1_783_000_000.0]
+    monkeypatch.setattr(prompt_api.time, "time", lambda: now[0])
+    lock = tmp_path / "prompt.lock"
+    monkeypatch.setattr(prompt_api, "LOCK_PATH", str(lock))
+    monkeypatch.setattr(prompt_api, "_local_cooldown", 0)
+    monkeypatch.setattr(prompt_api, "BOARD_WINDOW_LIMIT", 1)
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        return httpx.Response(429, headers={"Retry-After": "3600"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(prompt_api.httpx, "post", post)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        endpoint = "/admin/source-limits"
+        empty = client.get(endpoint)
+        assert empty.status_code == 200
+        assert empty.json() == {"cooldown_until": None, "board_quota": {
+            "used": 0, "limit": 1, "window_seconds": 1800, "retry_at": None,
+        }}
+        assert not lock.exists()
+
+        with pytest.raises(prompt_api.PromptUnavailable):
+            prompt_api.search_board_quotes([CODE])
+        monkeypatch.setattr(prompt_api, "_local_cooldown", 0)  # 网站进程不共享内存
+        status = client.get(endpoint).json()
+        assert datetime.fromisoformat(status["cooldown_until"]).timestamp() == now[0] + 3600
+        assert status["board_quota"]["used"] == 1
+        assert datetime.fromisoformat(status["board_quota"]["retry_at"]).timestamp() == now[0] + 1800
+
+        now[0] += 1800
+        status = client.get(endpoint).json()
+        assert status["cooldown_until"] and status["board_quota"]["retry_at"] is None
+        now[0] += 1800
+        assert client.get(endpoint).json() == empty.json()
+        assert calls == [prompt_api.BOARD_URL]
+
+
 def test_only_requested_codes_and_valid_fields(monkeypatch):
     p = payload()
     result = p["data"]["result"]

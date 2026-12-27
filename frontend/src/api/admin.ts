@@ -36,6 +36,14 @@ export const triggerSyncBoards = (metaOnly = false) =>
 export const fetchSyncBoardsStatus = () =>
   client.get<UpdateStatus>('/admin/sync-boards/status').then((r) => r.data)
 
+export interface SourceLimits {
+  cooldown_until: string | null
+  board_quota: { used: number; limit: number; window_seconds: number; retry_at: string | null }
+}
+
+export const fetchSourceLimits = () =>
+  client.get<SourceLimits>('/admin/source-limits').then((r) => r.data)
+
 // ── 内置调度器状态 ────────────────────────────────────────────────────────────
 export interface SchedulerStatus {
   running: boolean

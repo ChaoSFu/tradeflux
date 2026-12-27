@@ -11,6 +11,7 @@ import type { AuditCheck, AuditItem, AuditJob, AuditReport, AuditStatus } from '
 import { triggerSyncBoards, triggerUpdate } from '@/api/admin'
 import { Card } from '@/components/ui/card'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
+import { SourceLimitNotice, useSourceLimits } from '@/components/common/SourceLimitNotice'
 import { cn } from '@/utils/cn'
 
 // 数据体检：各张按日写的表缺了什么、为什么缺、怎么补。管理功能——路由走 RequireLogin，
@@ -350,6 +351,7 @@ function FixArea({
   onBoardMeta: (scope: string) => void
   notice: Notice | null
 }) {
+  const sourceLimits = useSourceLimits()
   const f = c.fix
   if (!f || (!f.label && !f.note)) return null
   const mine = job && job.kind === 'fix' && job.check_id === c.id
@@ -361,6 +363,10 @@ function FixArea({
         </p>
       )}
       {f.note && <p className="text-[11px] text-text-muted mt-0.5 leading-relaxed">{f.note}</p>}
+
+      {c.id === 'sector_index' && (sourceLimits.cooldown || sourceLimits.quota) && (
+        <div className="mt-2"><SourceLimitNotice limits={sourceLimits} /></div>
+      )}
 
       {f.kind === 'server' && (
         <div className="mt-2 flex items-center gap-2 flex-wrap">
