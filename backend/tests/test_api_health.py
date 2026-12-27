@@ -68,6 +68,29 @@ def test_counter_reraises_original_error(counter):
     assert counter.stats()["np-tjxg-g.eastmoney.com"]["fails"] == {"读超时": 1}
 
 
+def test_prompt_endpoints_are_counted_inside_host_total(counter):
+    from app.services.prompt_api import BOARD_URL, URL
+
+    with _client(lambda req: httpx.Response(429 if "bkc" in req.url.path else 200)) as c:
+        c.post(BOARD_URL)
+        c.post(URL)
+        c.get(f"https://{acc.PROMPT_HOST}/other")
+    st = counter.take()
+    prompt = st[acc.PROMPT_HOST]
+    assert prompt["calls"] == 3 and prompt["fails"] == {"HTTP 429": 1}
+    assert prompt["endpoints"]["stock"]["calls"] == 1
+    assert prompt["endpoints"]["bkc"]["calls"] == 1
+    assert prompt["endpoints"]["bkc"]["fails"] == {"HTTP 429": 1}
+    assert counter.stats() == {}
+    assert "板块选股：1 次，失败 1（HTTP 429 1）" in "\n".join(counter.lines(st=st))
+
+    line = counter.json_line("日更板块同步", st)
+    recs = api_health.collect([line, line], datetime(2026, 1, 1))
+    report = "\n".join(api_health.report(api_health.aggregate(recs), recs, datetime(2026, 1, 1)))
+    assert "共调用 3 次，失败 1 次" in report
+    assert "选股接口按天" in report and "1/3" in report and "0/1" in report and "1/1" in report
+
+
 def test_lines_and_json_line(counter):
     with acc._lock:
         acc._stats["push2ex.eastmoney.com"] = {"calls": 12, "fails": acc.Counter({"握手超时": 2, "读超时": 1}),

@@ -29,7 +29,7 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from app.services.api_call_counter import HOST_LABEL  # noqa: E402
+from app.services.api_call_counter import HOST_LABEL, PROMPT_HOST, PROMPT_LABEL  # noqa: E402
 
 MARK = "[api-stats] "
 _DEC = json.JSONDecoder()
@@ -95,6 +95,8 @@ def _add(acc: dict, v: dict) -> None:
     acc["fails"].update({k: int(n) for k, n in (v.get("fails") or {}).items()})
     acc["max_ms"] = max(acc["max_ms"], int(v.get("max_ms") or 0))
     acc["total_ms"] += int(v.get("total_ms") or 0)
+    for key, sub in v.get("endpoints", {}).items():
+        _add(acc.setdefault("endpoints", {}).setdefault(key, _new()), sub)
 
 
 def aggregate(records: List[dict]) -> dict:
@@ -178,6 +180,20 @@ def report(agg: dict, records: List[dict], since: datetime) -> List[str]:
         rows.append([_label(host), str(v["calls"]), str(_fails(v)), _rate(_fails(v), v["calls"]),
                      f"{avg:.1f}s", f"{v['max_ms'] / 1000:.1f}s", _kinds(v["fails"])])
     out += _table(["服务器", "调用", "失败", "失败率", "平均", "最慢", "失败类型"], rows, text_last=True)
+
+    if agg["host"].get(PROMPT_HOST, {}).get("endpoints"):
+        out += ["", "■ 选股接口按天（均已计入域名总量；— 表示无调用或旧日志无明细）"]
+
+        def usage(v):
+            return f"{_fails(v)}/{v['calls']}" if v else "—"
+
+        rows = []
+        for day, hosts in sorted(agg["day"].items()):
+            host = hosts.get(PROMPT_HOST)
+            if host:
+                subs = host.get("endpoints", {})
+                rows.append([day, usage(host)] + [usage(subs.get(k)) for k in PROMPT_LABEL])
+        out += _table(["日期（失败/调用）", "选股域名总量", *PROMPT_LABEL.values()], rows)
 
     out += ["", "■ 按任务 × 服务器（出过失败的趟数 = 这个服务器至少失败一次的那几趟）"]
     for task, t in sorted(agg["task"].items(), key=lambda kv: -kv[1]["runs"]):

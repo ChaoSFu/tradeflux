@@ -53,8 +53,8 @@ class StepLogger:
         # 确保 logs/ 目录存在
         log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
         os.makedirs(log_dir, exist_ok=True)
-        log_path = os.path.join(log_dir, f"daily_update_{run_date}.log")
-        self._file = open(log_path, "a", encoding="utf-8")
+        self.log_path = os.path.join(log_dir, f"daily_update_{run_date}.log")
+        self._file = open(self.log_path, "a", encoding="utf-8")
         self._log(f"\n{'='*60}")
         self._log(f"  TradeFlux 每日更新  {run_date}  启动于 {self.started_at.strftime('%H:%M:%S')}")
         self._log(f"{'='*60}")
@@ -2759,6 +2759,8 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
 
     # ── 板块同步（独立步骤，失败不影响主流程）──────────────────────────
     if not skip_boards:
+        # 主流程已写出汇总。单独统计板块阶段，避免重复计算上半段的选股请求。
+        api_call_counter.reset()
         try:
             from scripts.sync_boards import run_sync_boards
             # 成份股数量不是每天要的，周六全量同步更新就够；F10 关联只拉新面孔（2026-11-29）。
@@ -2768,6 +2770,18 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
             run_sync_boards(stock_count=False, relations_only_new=True, prompt_max_batches=prompt_max_batches)
         except Exception as e:
             print(f"[sync_boards] 板块同步失败（不影响主流程）: {e}")
+        finally:
+            st = api_call_counter.take()
+            if st:
+                lines = api_call_counter.lines(prefix="[日更板块] ", st=st)
+                lines.append(api_call_counter.json_line("日更板块同步", st=st))
+                for line in lines:
+                    print(line)
+                try:
+                    with open(log.log_path, "a", encoding="utf-8") as f:
+                        f.write("\n".join(lines) + "\n")
+                except OSError as exc:
+                    print(f"[日更板块] 写入接口统计失败：{exc}")
 
     return _result()
 

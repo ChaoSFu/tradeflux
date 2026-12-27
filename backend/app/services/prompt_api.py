@@ -27,7 +27,8 @@ import re
 import string
 import threading
 import time
-from datetime import date
+from datetime import date, timezone
+from email.utils import parsedate_to_datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import httpx
@@ -56,6 +57,9 @@ MAX_PAGES = 30
 CODES_PER_QUERY = 100
 LOCK_PATH = os.environ.get("TRADEFLUX_PROMPT_LOCK", "/tmp/tradeflux_prompt_api.lock")
 TIMEOUT_S = 15
+RATE_LIMIT_COOLDOWN_S = 30 * 60   # 服务端要求更久时，按 Retry-After
+BOARD_WINDOW_S = 30 * 60
+BOARD_WINDOW_LIMIT = 8          # 半小时最多两轮完整兜底，定时和手动共同计数
 
 
 class PromptError(RuntimeError):
@@ -134,7 +138,7 @@ def _brief(keyword: str) -> str:
     return keyword[:40]
 
 
-def _take(keyword: str) -> None:
+def _take(keyword: str, *, reserve: bool = True) -> None:
     global _calls_total
     with _count_lock:
         if _task is not None:
@@ -147,8 +151,10 @@ def _take(keyword: str) -> None:
                 _task["refused"].append(_brief(keyword))
                 raise PromptBudgetExceeded(
                     f"本次{_task['label']}的选股 prompt 已用满 {_task['limit']} 次，这一问没发出：{_brief(keyword)}")
-            _task["used"] += 1
-        _calls_total += 1
+            if reserve:
+                _task["used"] += 1
+        if reserve:
+            _calls_total += 1
 
 
 def _note_outcome(err: Optional[BaseException]) -> None:
@@ -172,21 +178,25 @@ def _note_outcome(err: Optional[BaseException]) -> None:
 
 # ── 节流 ────────────────────────────────────────────────────────────────────
 
-def _throttle() -> None:
-    """拿文件锁、看上一次请求的时间、不够间隔就睡够再放行。锁拿不到（只读文件系统之类）就只按本进程节流。"""
-    if MIN_INTERVAL_S <= 0:
-        return
+def _throttle(*, board: bool = False) -> None:
+    """选股域名的跨进程冷却和最小请求间隔。"""
+    global _local_last
+    _check_cooldown(_local_cooldown)
     try:
         import fcntl
         with open(LOCK_PATH, "a+") as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
             try:
+                _check_cooldown(_read_cooldown())
                 fd.seek(0)
                 raw = fd.read().strip()
                 last = float(raw) if raw else 0.0
                 wait = last + MIN_INTERVAL_S - time.time()
                 if wait > 0:
                     time.sleep(min(wait, MIN_INTERVAL_S))
+                _check_cooldown(_local_cooldown)
+                if board:
+                    _reserve_board_window()
                 fd.seek(0)
                 fd.truncate()
                 fd.write(f"{time.time():.3f}")
@@ -194,14 +204,77 @@ def _throttle() -> None:
             finally:
                 fcntl.flock(fd, fcntl.LOCK_UN)
     except (OSError, ValueError, ImportError):
-        global _local_last
+        if board:
+            raise PromptUnavailable("板块选股无法确认跨进程配额，本次未发请求") from None
         wait = _local_last + MIN_INTERVAL_S - time.time()
         if wait > 0:
             time.sleep(wait)
+        _check_cooldown(_local_cooldown)
         _local_last = time.time()
 
 
 _local_last = 0.0
+_local_cooldown = 0.0
+
+
+def _reserve_board_window() -> None:
+    """持有共用节流锁时调用。失败的实发请求也用额度。"""
+    now = time.time()
+    path = f"{LOCK_PATH}.board-window"
+    try:
+        with open(path, encoding="ascii") as fd:
+            recent = [t for t in (float(s) for s in fd.read().split()) if t > now - BOARD_WINDOW_S]
+    except FileNotFoundError:
+        recent = []
+    if len(recent) >= BOARD_WINDOW_LIMIT:
+        wait = math.ceil((min(recent) + BOARD_WINDOW_S - now) / 60)
+        raise PromptBudgetExceeded(f"板块选股近 30 分钟已达 {BOARD_WINDOW_LIMIT} 次，"
+                                   f"约 {wait} 分钟后恢复，本次未发请求")
+    with open(path, "w", encoding="ascii") as fd:
+        fd.write(" ".join(str(t) for t in [*recent, now]))
+
+
+def _check_cooldown(until: float) -> None:
+    left = until - time.time()
+    if left > 0:
+        raise PromptUnavailable(f"东财选股域名冷却中，剩 {math.ceil(left / 60)} 分钟，本次未发请求")
+
+
+def _read_cooldown() -> float:
+    try:
+        with open(f"{LOCK_PATH}.cooldown", encoding="ascii") as fd:
+            return float(fd.read().strip())
+    except (FileNotFoundError, ValueError):
+        return 0.0
+
+
+def _set_rate_limit_cooldown(retry_after: str) -> float:
+    """用节流锁保护冷却状态。板块和个股共用主机，任一路收到限流都尊重冷却。"""
+    global _local_cooldown
+    now = time.time()
+    until = now + RATE_LIMIT_COOLDOWN_S
+    try:
+        if retry_after.strip().isdigit():
+            until = max(until, now + int(retry_after))
+        elif retry_after:
+            when = parsedate_to_datetime(retry_after)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            until = max(until, when.timestamp())
+    except (ValueError, TypeError, OverflowError):
+        pass
+    with _count_lock:
+        _local_cooldown = max(_local_cooldown, until)
+    try:
+        import fcntl
+        with open(LOCK_PATH, "a+") as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            until = max(until, _read_cooldown())
+            with open(f"{LOCK_PATH}.cooldown", "w", encoding="ascii") as state:
+                state.write(str(until))
+    except (OSError, ImportError) as exc:
+        print(f"[prompt] 无法共享冷却状态（仅本进程生效）：{type(exc).__name__}", flush=True)
+    return max(0.0, until - now)
 
 
 # ── 请求 ────────────────────────────────────────────────────────────────────
@@ -220,12 +293,19 @@ def _body(keyword: str, page_no: int, page_size: int, xc_id: str, fingerprint: s
 
 def _post_search(keyword: str, *, url: str, headers: dict, body: dict, timeout: float) -> dict:
     from .eastmoney_fetcher import json_or_explain
-    _take(keyword)          # 超过本次任务上限就不发，抛 PromptBudgetExceeded
-    _throttle()
+    _take(keyword, reserve=False)    # 超额直接退出；冷却挡下的也不计入实发预算
+    _throttle(board=url == BOARD_URL)
+    _take(keyword)
     try:
         resp = httpx.post(url, headers=headers, json=body, timeout=timeout)
+        retry_after = resp.headers.get("Retry-After", "") if resp.status_code in (403, 429, 503) else ""
+        if resp.status_code in (403, 429) or retry_after:
+            seconds = _set_rate_limit_cooldown(retry_after)
+            raise PromptUnavailable(f"东财选股 HTTP {resp.status_code}，跨进程冷却 {math.ceil(seconds / 60)} 分钟")
         resp.raise_for_status()
         data = json_or_explain(resp, "东财选股 ")
+    except PromptUnavailable:
+        raise
     except Exception as e:  # noqa: BLE001
         _note_outcome(e)
         raise PromptError(f"选股接口第 {body['pageNo']} 页失败（{type(e).__name__}: {str(e)[:120]}）") from e

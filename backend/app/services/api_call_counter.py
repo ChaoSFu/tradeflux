@@ -45,6 +45,9 @@ HOST_LABEL = {
     "quotederivates.eastmoney.com": "东财涨跌分布（风向标）",
     "dycalchis.eastmoney.com": "东财严重异动预测",
 }
+PROMPT_HOST = "np-tjxg-g.eastmoney.com"
+_PROMPT_PATHS = {f"/api/smart-tag/{name}/v3/pw/search-code": name for name in ("stock", "bkc")}
+PROMPT_LABEL = {"stock": "个股选股", "bkc": "板块选股"}
 
 
 def classify(err: BaseException) -> str:
@@ -64,15 +67,25 @@ def classify(err: BaseException) -> str:
     return type(err).__name__
 
 
-def _record(host: str, t0: float, fail: Optional[str]) -> None:
+def _new() -> dict:
+    return {"calls": 0, "fails": Counter(), "max_ms": 0, "total_ms": 0}
+
+
+def _count(st: dict, ms: int, fail: Optional[str]) -> None:
+    st["calls"] += 1
+    st["total_ms"] += ms
+    st["max_ms"] = max(st["max_ms"], ms)
+    if fail:
+        st["fails"][fail] += 1
+
+
+def _record(host: str, t0: float, fail: Optional[str], endpoint: Optional[str]) -> None:
     ms = int((time.perf_counter() - t0) * 1000)
     with _lock:
-        st = _stats.setdefault(host, {"calls": 0, "fails": Counter(), "max_ms": 0, "total_ms": 0})
-        st["calls"] += 1
-        st["total_ms"] += ms
-        st["max_ms"] = max(st["max_ms"], ms)
-        if fail:
-            st["fails"][fail] += 1
+        st = _stats.setdefault(host, _new())
+        _count(st, ms, fail)
+        if endpoint:
+            _count(st.setdefault("endpoints", {}).setdefault(endpoint, _new()), ms, fail)
 
 
 def install() -> None:
@@ -86,16 +99,18 @@ def install() -> None:
     def send(self, request, *args, **kwargs):
         try:
             host = request.url.host
+            endpoint = _PROMPT_PATHS.get(request.url.path) if host == PROMPT_HOST else None
         except Exception:  # noqa: BLE001
-            host = "?"
+            host, endpoint = "?", None
         t0 = time.perf_counter()
         try:
             resp = orig(self, request, *args, **kwargs)
         except Exception as e:  # noqa: BLE001 —— 只记一笔，原样往上抛
-            _record(host, t0, classify(e))
+            _record(host, t0, classify(e), endpoint)
             raise
         code = getattr(resp, "status_code", 0) or 0
-        _record(host, t0, "HTTP 5xx" if code >= 500 else ("HTTP 4xx" if code >= 400 else None))
+        fail = f"HTTP {code}" if code in (403, 429) else "HTTP 5xx" if code >= 500 else "HTTP 4xx" if code >= 400 else None
+        _record(host, t0, fail, endpoint)
         return resp
 
     httpx.Client.send = send
@@ -108,10 +123,16 @@ def snapshot() -> dict:
         return {h: st["calls"] for h, st in _stats.items()}
 
 
+def _copy(st: dict) -> dict:
+    out = {**st, "fails": dict(st["fails"])}
+    if "endpoints" in st:
+        out["endpoints"] = {key: _copy(v) for key, v in st["endpoints"].items()}
+    return out
+
+
 def stats() -> Dict[str, dict]:
     with _lock:
-        return {h: {"calls": st["calls"], "fails": dict(st["fails"]), "max_ms": st["max_ms"],
-                    "total_ms": st["total_ms"]} for h, st in _stats.items()}
+        return {h: _copy(st) for h, st in _stats.items()}
 
 
 def reset() -> None:
@@ -122,8 +143,7 @@ def reset() -> None:
 def take() -> Dict[str, dict]:
     """取出当前统计并清零（原子地）：网站进程每小时打一次汇总用，打和清之间进来的请求不会丢。"""
     with _lock:
-        out = {h: {"calls": st["calls"], "fails": dict(st["fails"]), "max_ms": st["max_ms"],
-                   "total_ms": st["total_ms"]} for h, st in _stats.items()}
+        out = {h: _copy(st) for h, st in _stats.items()}
         _stats.clear()
     return out
 
@@ -136,12 +156,16 @@ def lines(prefix: str = "  ", st: Optional[Dict[str, dict]] = None) -> List[str]
     total = sum(v["calls"] for v in st.values())
     fails = sum(sum(v["fails"].values()) for v in st.values())
     out = [f"{prefix}外部接口调用：共 {total} 次" + (f"，失败 {fails} 次" if fails else "")]
-    for host, v in sorted(st.items(), key=lambda kv: -kv[1]["calls"]):
+    def detail(v):
         f = sum(v["fails"].values())
         kinds = "、".join(f"{k} {n}" for k, n in sorted(v["fails"].items(), key=lambda kv: -kv[1]))
-        out.append(f"{prefix}  {HOST_LABEL.get(host, host)}（{host}）{v['calls']} 次"
-                   + (f"，失败 {f}（{kinds}）" if f else "")
-                   + f"，最慢 {v['max_ms'] / 1000:.1f}s")
+        return (f"{v['calls']} 次" + (f"，失败 {f}（{kinds}）" if f else "")
+                + f"，最慢 {v['max_ms'] / 1000:.1f}s")
+
+    for host, v in sorted(st.items(), key=lambda kv: -kv[1]["calls"]):
+        out.append(f"{prefix}  {HOST_LABEL.get(host, host)}（{host}）{detail(v)}")
+        for endpoint, sub in sorted(v.get("endpoints", {}).items()):
+            out.append(f"{prefix}    └ {PROMPT_LABEL.get(endpoint, endpoint)}：{detail(sub)}")
     return out
 
 
