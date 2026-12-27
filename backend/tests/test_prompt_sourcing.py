@@ -300,10 +300,11 @@ class TestLargeCapPrompt:
         assert db.query(LargeCapMarketDaily).filter_by(trade_date=D3).count() == 2
 
     def test_腾讯备用名单只取有市值的_600849那种占位代码不进(self, db):
-        _batch(db, date(2026, 11, 18), sync.SOURCE_EM,
+        recent = date.today() - timedelta(days=1)
+        _batch(db, recent, sync.SOURCE_EM,
                rows=[("600001", 900, "银行Ⅱ"), ("600849", None, None), ("600002", 50, "银行Ⅱ")])
         uni, carry, d, floor = sync._tencent_universe(db)
-        assert [c for c, _ in uni] == ["600001"] and d == date(2026, 11, 18) and floor == 360.0
+        assert [c for c, _ in uni] == ["600001"] and d == recent and floor == 360.0
 
 
 @pytest.fixture

@@ -60,7 +60,8 @@ def _core_labels(members):
     return dict(labels)
 
 
-def _migration(key, group, old, *, today, yesterday, known_today, known_yesterday, conflicts):
+def _migration(key, group, old, *, today, yesterday, known_today, known_yesterday, conflicts,
+               include_codes=False):
     before = set(s["code"] for s in (old or {}).get("members", ()))
     after = set(s["code"] for s in (group or {}).get("members", ()))
     both = today & yesterday
@@ -83,6 +84,8 @@ def _migration(key, group, old, *, today, yesterday, known_today, known_yesterda
     added = (after - before) & both & known_yesterday
     removed = (before - after) & both & known_today
     return {**base, "status": "confirmed" if confirmed else "partial",
+            **({"entered_codes": sorted(after - yesterday), "exited_codes": sorted(before - today)}
+               if include_codes else {}),
             "reason": None if confirmed else "incomplete_coverage",
             "lifecycle": ("emerging" if not old else "gone" if not group else "continuing")
             if confirmed else None,
@@ -132,7 +135,8 @@ def _relative_moves(db, day, sessions, index_codes, stock_codes):
     return calculate(equity), calculate(sectors)
 
 
-def sector_views(db, day, sessions, by_day, complete_days, stocks, strength_sessions=()):
+def sector_views(db, day, sessions, by_day, complete_days, stocks, strength_sessions=(), *,
+                 include_migration_codes=False, verify_previous=False, previous_date=None):
     concept_rows = memberships(db, sessions)
     index_codes = ({s["sector_code"] for s in stocks if s["sector_code"]}
                    | {r.sector_code for rows in concept_rows[day].values() for r in rows if r.sector_code})
@@ -160,13 +164,13 @@ def sector_views(db, day, sessions, by_day, complete_days, stocks, strength_sess
                 unmatched = sum(bool(rows) and all(not r.sector_code for r in rows)
                                 for code, rows in concept_rows[d].items() if code in populations[d])
         groups = daily.get(day, {})
-        prev = sessions[-2] if len(sessions) > 1 else None
+        prev = previous_date if verify_previous else sessions[-2] if len(sessions) > 1 else None
         older = daily.get(prev, {})
         conflicts = _identity_conflicts(groups, older)
         comparisons = {key: _migration(key, groups.get(key), older.get(key),
                                        today=populations.get(day, set()), yesterday=populations.get(prev, set()),
                                        known_today=known.get(day, set()), known_yesterday=known.get(prev, set()),
-                                       conflicts=conflicts)
+                                       conflicts=conflicts, include_codes=include_migration_codes)
                        for key in sorted(groups.keys() | older.keys())}
         left_groups = [{**{k: v for k, v in g.items() if k != "members"}, "count": 0,
                         "popularity": 0, "popularity_rank": None, "migration": comparisons[key],

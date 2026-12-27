@@ -245,9 +245,9 @@ def _previous_day(db, day):
     return sessions[-1] if sessions else None
 
 
-def get_previous_feedback(db, day, *, details=False):
+def get_previous_feedback(db, day, *, details=False, previous_dates=None, settled_only=False):
     """与当日榜单有无无关：仅前一交易日完整榜单能定义固定样本。"""
-    prev_day = _previous_day(db, day)
+    prev_day = _previous_day(db, day) if previous_dates is None else previous_dates.get(day)
     previous = _rankings(db, prev_day)
     out = {"date": day, "sample_date": prev_day, "effect": None, "rows": []}
     if not complete_rows(previous):
@@ -255,7 +255,9 @@ def get_previous_feedback(db, day, *, details=False):
     today = _rankings(db, day)
     today = today if complete_rows(today) else []
     current = {r.stock_code for r in today}
-    quotes = DailyQuotes(db, day, [r.stock_code for r in previous], today)
+    archive = db.get(PopularityArchive, day) if settled_only and today else None
+    quotes = DailyQuotes(db, day, [r.stock_code for r in previous],
+                        today if not settled_only or (archive and archive.close_confirmed) else ())
     values, suspended = [], 0
     for r in previous:
         value, source = quotes.resolve(r.stock_code)
@@ -337,11 +339,14 @@ def target_archive_day(db: Session, now: datetime | None = None) -> date | None:
 
 
 def get_popularity_overview(db: Session, *, as_of: date | None = None, now: datetime | None = None,
-                            include_stocks: bool = True, allow_stale: bool = True) -> dict:
+                            include_stocks: bool = True, allow_stale: bool = True,
+                            feedback_details: bool = False, calendar=None, previous_dates=None,
+                            settled_quotes_only: bool = False) -> dict:
     state = archive_date_state(db, now) if as_of is None else {"target": as_of, "cutoff": as_of, "calendar_behind": False}
     target = state["target"]
     limit = target or state["cutoff"]
-    feedback = get_previous_feedback(db, target) if target else None
+    feedback = get_previous_feedback(db, target, details=feedback_details,
+                                     previous_dates=previous_dates, settled_only=settled_quotes_only) if target else None
     status = {"target_date": target.isoformat() if target else None, "calendar_behind": state["calendar_behind"],
               "target_feedback": feedback}
     day = None
@@ -357,8 +362,11 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
         day = next((d for (d,) in candidates if has_complete_archive(db, d)), None)
     if day is None:
         return {"date": None, **status, "history_days": 0, "stocks": [], "sector_groups": []}
-    sessions = recent_sessions(db, day)
+    history = recent_sessions(db, day, 10) if calendar is None else [d for d in calendar if d <= day][-10:]
+    sessions = history[-5:]
     prev_day = sessions[-2] if len(sessions) > 1 else None
+    if previous_dates is not None:
+        prev_day = previous_dates.get(day)
     rows = (db.query(PopularityStockDaily).filter(PopularityStockDaily.date.in_(sessions))
             .order_by(PopularityStockDaily.date, PopularityStockDaily.rank).all())
     by_day = defaultdict(list)
@@ -369,8 +377,9 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
     previous = {r.stock_code: r.rank for r in by_day[prev_day]} if prev_day in complete_days else None
     appearances = Counter(r.stock_code for r in rows if r.date in complete_days)
     current = [r for r in rows if r.date == day]
-    daily = DailyQuotes(db, day, [r.stock_code for r in current], current)
     archive = db.get(PopularityArchive, day)
+    daily = DailyQuotes(db, day, [r.stock_code for r in current],
+                        current if not settled_quotes_only or (archive and archive.close_confirmed) else ())
     stocks = []
     for r in current:
         prev_rank = (previous or {}).get(r.stock_code)
@@ -393,7 +402,9 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
              "appearances_5d": appearances[r.stock_code] if history_days == 5 else None,
              "is_new": prev_rank is None if previous is not None else None}
         stocks.append(s)
-    views = sector_views(db, day, sessions, by_day, complete_days, stocks, recent_sessions(db, day, 10))
+    views = sector_views(db, day, sessions, by_day, complete_days, stocks, history,
+                         include_migration_codes=feedback_details, verify_previous=previous_dates is not None,
+                         previous_date=prev_day)
     coverage = {"total": len(stocks), **{
         field: sum(s[field] is not None for s in stocks) for field in QUOTE_FIELDS
     }}

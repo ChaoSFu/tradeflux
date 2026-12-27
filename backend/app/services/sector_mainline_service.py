@@ -662,7 +662,8 @@ def _public(ctx: Dict[str, Any]) -> Dict[str, Any]:
 # ═══ 对外 ════════════════════════════════════════════════════════════════════
 
 def get_sector_mainline_state(db: Session, as_of: Optional[date] = None,
-                              now: Optional[datetime] = None) -> Dict[str, Any]:
+                              now: Optional[datetime] = None, *,
+                              export_calendar: Optional[Sequence[date]] = None) -> Dict[str, Any]:
     """
     全体关注板块的当前状态（列表接口用）。
 
@@ -674,7 +675,27 @@ def get_sector_mainline_state(db: Session, as_of: Optional[date] = None,
     counts = {s: 0 for s in STATE_ORDER}
     for it in items:
         counts[it["state"]] += 1
-    return {**_public(ctx), "counts": counts, "sectors": items}
+    out = {**_public(ctx), "counts": counts, "sectors": items}
+    if export_calendar is not None and ctx["state_date"]:
+        state_date = ctx["state_date"]
+        dates = [d for d in export_calendar if d <= state_date]
+        for item in items:
+            r = ctx["_results"][item["code"]]
+            series, pos = r["series"], r["pos"]
+            bar = series[pos[state_date]] if state_date in pos else None
+            base = {w: dates[-1-w] if len(dates) > w and dates[-1] == state_date else None
+                    for w in RS_WINDOWS}
+            item["archive_facts"] = {
+                "index_pct_change": bar[2] if bar else None,
+                "index_amount_cny": bar[3] if bar else None,
+                "returns_pct": {w: round(100 * (bar[1] / series[pos[d]][1] - 1), 2)
+                                if bar and d in pos else None for w, d in base.items()},
+                "return_anchor_dates": base,
+                "missing_index_dates": [d for d in dates[-21:] if d not in pos],
+                "window_dates": dates[-21:],
+                "unsettled_ecology_rows": r["days"][-1]["ef"]["unsettled"],
+            }
+    return out
 
 
 def get_sector_mainline_detail(db: Session, code: str, as_of: Optional[date] = None,

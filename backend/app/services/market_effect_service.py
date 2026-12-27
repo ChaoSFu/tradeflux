@@ -114,22 +114,18 @@ def compute_market_breadth(db: Session, trade_date: date) -> dict:
 # ─── 冻结群体定义（全部来自 T-1 日已写入的 StockDailySnapshot 字段）────────────
 
 def _cohort_snapshots(db: Session, cohort_date: date, cohort_type: str) -> list[StockDailySnapshot]:
-    q = db.query(StockDailySnapshot).filter(StockDailySnapshot.date == cohort_date)
-    if cohort_type == "limit_up":
-        q = q.filter(StockDailySnapshot.is_limit_up.is_(True))
-    elif cohort_type == "first_board":
-        q = q.filter(StockDailySnapshot.is_limit_up.is_(True), StockDailySnapshot.board_count == 1)
-    elif cohort_type == "multi_board":
-        q = q.filter(StockDailySnapshot.is_limit_up.is_(True), StockDailySnapshot.board_count >= 2)
-    elif cohort_type == "limit_down":
-        q = q.filter(StockDailySnapshot.is_limit_down.is_(True))
-    elif cohort_type == "broken_board":
-        q = q.filter(StockDailySnapshot.is_broken_board.is_(True))
-    elif cohort_type == "strong_proxy":
-        q = q.filter(StockDailySnapshot.top_10_pct_change_20d.is_(True))
-    else:
+    filters = cohort_filters()
+    if cohort_type not in filters:
         raise ValueError(f"unknown cohort_type: {cohort_type}")
-    return q.all()
+    return db.query(StockDailySnapshot).filter(StockDailySnapshot.date == cohort_date, filters[cohort_type]).all()
+
+
+def cohort_filters():
+    s = StockDailySnapshot
+    up = s.is_limit_up.is_(True)
+    return {"limit_up": up, "first_board": up & (s.board_count == 1),
+            "multi_board": up & (s.board_count >= 2), "limit_down": s.is_limit_down.is_(True),
+            "broken_board": s.is_broken_board.is_(True), "strong_proxy": s.top_10_pct_change_20d.is_(True)}
 
 
 def cohort_member_ids(db: Session, cohort_date: date) -> Set[int]:
@@ -144,7 +140,7 @@ def cohort_member_ids(db: Session, cohort_date: date) -> Set[int]:
 
 class _Outcome(NamedTuple):
     pct_change: float
-    is_limit_up: bool
+    is_limit_up: Optional[bool]
     board_count: Optional[int]   # 快照给的；行情补的没有板数，见 _advanced
     source: str                  # "snapshot" | "quote"
 
@@ -192,7 +188,13 @@ def _advanced(o: _Outcome, before: Optional[int]) -> bool:
 
 def compute_cohort_outcome(db: Session, cohort_date: date, outcome_date: date, cohort_type: str) -> dict:
     members = _cohort_snapshots(db, cohort_date, cohort_type)
-    member_count = len(members)
+    board_before = {m.stock_id: m.board_count for m in members}
+    outcomes = _member_outcomes(db, list(board_before), outcome_date)
+    return cohort_outcome_from_facts(cohort_type, board_before, outcomes)
+
+
+def cohort_outcome_from_facts(cohort_type, board_before, outcomes):
+    member_count = len(board_before)
     result = {
         "cohort_type": cohort_type,
         "label": COHORT_LABELS[cohort_type],
@@ -210,9 +212,7 @@ def compute_cohort_outcome(db: Session, cohort_date: date, outcome_date: date, c
     if member_count == 0:
         return result
 
-    board_before = {m.stock_id: m.board_count for m in members}
-    outcomes = _member_outcomes(db, [m.stock_id for m in members], outcome_date)
-    valid = list(outcomes.items())
+    valid = [(sid, outcomes[sid]) for sid in board_before if sid in outcomes]
     result["valid_count"] = len(valid)
     result["quote_count"] = sum(1 for _, o in valid if o.source == "quote")
     if not valid:
@@ -224,10 +224,13 @@ def compute_cohort_outcome(db: Session, cohort_date: date, outcome_date: date, c
     result["large_loss_ratio"] = round(sum(1 for p in pct_changes if p < LARGE_LOSS_THRESHOLD) / len(pct_changes), 3)
 
     if cohort_type in ("limit_up", "first_board", "multi_board"):
-        advanced = sum(1 for sid, o in valid if _advanced(o, board_before.get(sid)))
-        broken = sum(1 for _, o in valid if not o.is_limit_up)
-        result["advance_ratio"] = round(advanced / len(valid), 3)
-        result["broken_ratio"] = round(broken / len(valid), 3)
+        advance_observed = [(sid, o) for sid, o in valid if o.board_count is not None or o.is_limit_up is not None]
+        broken_observed = [o for _, o in valid if o.is_limit_up is not None]
+        if advance_observed:
+            result["advance_ratio"] = round(
+                sum(bool(_advanced(o, board_before.get(sid))) for sid, o in advance_observed) / len(advance_observed), 3)
+        if broken_observed:
+            result["broken_ratio"] = round(sum(not o.is_limit_up for o in broken_observed) / len(broken_observed), 3)
 
     return result
 

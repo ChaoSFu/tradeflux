@@ -108,7 +108,8 @@ def _states_by_date(snaps_by_code: Dict[str, list], days: List[date],
     return out
 
 
-def lifecycle_states_on(db: Session, days: List[date]) -> Dict[date, Dict[str, str]]:
+def lifecycle_states_on(db: Session, days: List[date], *,
+                        calendar: Optional[List[date]] = None) -> Dict[date, Dict[str, str]]:
     """
     {日期: {代码: 状态}}——给别的页面按生命周期筛票用（2026-12-08 起：强势股概览的板块效应「未出局」）。
 
@@ -137,7 +138,8 @@ def lifecycle_states_on(db: Session, days: List[date]) -> Dict[date, Dict[str, s
     for r in rows:
         snaps[r.stock_code].append(r)
         members[r.date].add(r.stock_code)
-    cal = [d for d in (get_trading_days(db, need_through=hi) or []) if d <= hi]
+    source = calendar if calendar is not None else (get_trading_days(db, need_through=hi) or [])
+    cal = [d for d in source if d <= hi]
     if not cal:
         # 没日历状态机推不动（判不了相邻交易日）——全当判不出来，不硬算
         return {d: {} for d in days}

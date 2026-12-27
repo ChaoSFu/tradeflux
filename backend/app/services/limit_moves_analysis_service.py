@@ -89,8 +89,13 @@ def compute_advance_ladder(db: Session, trade_date: Optional[date] = None) -> di
     if today is None or prev is None:
         return empty
 
-    prev_rows = _snapshots(db, prev)
-    today_rows = _snapshots(db, today)
+    return advance_ladder_from_snapshots(today, prev, _snapshots(db, prev), _snapshots(db, today), notes)
+
+
+def advance_ladder_from_snapshots(today, prev, prev_rows, today_rows, notes=()):
+    """Shared ladder formula; offline callers can provide a strictly settled batch."""
+    notes = list(notes)
+    empty = {"trade_date": today, "prev_date": prev, "rows": [], "notes": notes}
     if not prev_rows:
         return {**empty, "notes": notes + [f"{prev} 没有快照"]}
 
