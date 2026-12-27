@@ -2,6 +2,7 @@
 可编辑的选股 API prompt（强势池 / 涨跌停池）配置读写。
 存于 app_config 表；未设置时回退代码内默认常量。
 """
+import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -15,11 +16,15 @@ from ..services.eastmoney_fetcher import (
 KEY_STRONG = "strong_pool_keyword"
 KEY_LIMIT = "limit_move_keyword"
 KEY_TURNOVER = "turnover_pool_keyword"
+KEY_POPULARITY = "popularity_pool_keyword"
+POPULARITY_REQUIRED = ("{date}人气排名前200", "{date}涨跌幅", "{date}成交额", "{date}换手率", "所属概念")
+POPULARITY_DEFAULT = "；".join((*POPULARITY_REQUIRED[:-1], "所属行业", POPULARITY_REQUIRED[-1]))
 
 DEFAULTS = {
     KEY_STRONG: STRONG_POOL_KEYWORD,
     KEY_LIMIT: LIMIT_MOVE_KEYWORD,
     KEY_TURNOVER: TURNOVER_POOL_KEYWORD,
+    KEY_POPULARITY: POPULARITY_DEFAULT,
 }
 
 
@@ -34,17 +39,36 @@ def get_pool_keywords(db: Session) -> dict:
     strong = _get(db, KEY_STRONG) or DEFAULTS[KEY_STRONG]
     limit = _get(db, KEY_LIMIT) or DEFAULTS[KEY_LIMIT]
     turnover = _get(db, KEY_TURNOVER) or DEFAULTS[KEY_TURNOVER]
+    popularity = _get(db, KEY_POPULARITY)
     return {
         "strong_pool_keyword": strong,
         "limit_move_keyword": limit,
         "turnover_pool_keyword": turnover,
+        "popularity_pool_keyword": popularity or POPULARITY_DEFAULT,
         "is_strong_custom": _get(db, KEY_STRONG) is not None,
         "is_limit_custom": _get(db, KEY_LIMIT) is not None,
         "is_turnover_custom": _get(db, KEY_TURNOVER) is not None,
+        "is_popularity_custom": popularity is not None,
         "default_strong_pool_keyword": DEFAULTS[KEY_STRONG],
         "default_limit_move_keyword": DEFAULTS[KEY_LIMIT],
         "default_turnover_pool_keyword": DEFAULTS[KEY_TURNOVER],
+        "default_popularity_pool_keyword": POPULARITY_DEFAULT,
     }
+
+
+def normalize_popularity_prompt(value: str) -> str:
+    """允许调整字段顺序与行业列；固定官方榜单范围，避免自定义筛选污染历史。"""
+    parts = [p.strip() for p in re.split(r"[;；\n]", value) if p.strip()]
+    if not parts:
+        return ""
+    if (parts[0] != POPULARITY_REQUIRED[0] or not set(POPULARITY_REQUIRED).issubset(parts)
+            or len(parts) != len(set(parts)) or not set(parts) <= {*POPULARITY_REQUIRED, "所属行业"}):
+        raise ValueError("人气榜 Prompt 必须以 {date}人气排名前200 开头，保留日期、涨跌幅、成交额、换手率和所属概念；仅可调整字段顺序或移除所属行业，不支持筛选股票。")
+    return "；".join(parts)
+
+
+def popularity_prompt(db: Session) -> str:
+    return normalize_popularity_prompt(_get(db, KEY_POPULARITY) or "") or POPULARITY_DEFAULT
 
 
 def set_pool_keyword(db: Session, key: str, value: Optional[str]) -> None:

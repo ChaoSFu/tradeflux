@@ -497,13 +497,18 @@ def _check_sector_index(ctx: AuditContext, chk: Check) -> dict:
 
 def _check_popularity(ctx: AuditContext, chk: Check) -> dict:
     from ..models.popularity import PopularityStockDaily
-    from .popularity_service import complete_rows, get_popularity_overview
+    from .popularity_service import archive_date_state, complete_rows, get_popularity_overview
 
-    sessions = ctx.window[-20:]
+    state = archive_date_state(ctx.db, ctx.now)
+    target = state["target"]
+    if target is None and state["calendar_behind"]:
+        return _res(chk, WARN, "交易日历未覆盖应核对日期，且没有同期数据确认目标交易日")
+    sessions = sorted(set(ctx.window) | ({target} if target else set()))[-20:]
     if not sessions:
         return _res(chk, WARN, "无可确认的交易日")
     first = ctx.db.query(func.min(PopularityStockDaily.date)).scalar()
-    relevant = [d for d in sessions if d == ctx.through or (first is not None and d >= first)]
+    target = target or ctx.through
+    relevant = [d for d in sessions if d == target or (first is not None and d >= first)]
     rows = ctx.db.query(PopularityStockDaily.date, PopularityStockDaily.rank,
                         PopularityStockDaily.stock_code).filter(PopularityStockDaily.date.in_(relevant))
     grouped: dict = {}
@@ -513,16 +518,29 @@ def _check_popularity(ctx: AuditContext, chk: Check) -> dict:
     action = {"kind": "none", "label": "按交易日回填人气榜",
               "note": "在服务器 backend 运行 .venv/bin/python -m scripts.backfill_popularity --date YYYY-MM-DD，"
                       "仅接受该日榜单；遇到冷却请等待，不要连续重试。"}
-    if holes:
-        return _res(chk, GAP, f"{len(holes)} 个交易日缺完整人气榜", fix=action, missing_dates=_iso(holes))
-    data = get_popularity_overview(ctx.db, as_of=ctx.through, include_stocks=False)
-    cover = data["quote_coverage"]
-    previous = data["effects"]["previous"]
+    data = get_popularity_overview(ctx.db, as_of=target, include_stocks=False, allow_stale=False)
+    previous = (data.get("target_feedback") or {}).get("effect")
     feedback = f"昨榜反馈 {previous['valid']}/{previous['total']}" if previous else "昨榜反馈未知"
-    desc = (f"榜单完整 {cover['total']} 只；涨幅 {cover['pct_change']}/{cover['total']}、"
-            f"成交额 {cover['amount']}/{cover['total']}、换手率 {cover['turnover_rate']}/{cover['total']}；{feedback}")
-    enough = previous and previous["valid"] >= 0.8 * previous["total"]
-    if not enough or any(cover[k] < cover["total"] for k in ("pct_change", "amount", "turnover_rate")):
+    from .prompt_api import rate_limit_status
+    try:
+        cooling = rate_limit_status()["cooldown_until"]
+    except (OSError, ValueError, OverflowError):
+        cooling = None
+    note = "；当前选股接口冷却中" if cooling else ""
+    if holes:
+        return _res(chk, GAP, f"{len(holes)} 个交易日缺完整人气榜；{feedback}{note}",
+                    fix=action, missing_dates=_iso(holes))
+    cover = data.get("quote_coverage")
+    if cover is None:
+        return _res(chk, WARN, f"目标日未确认榜单；{feedback}{note}")
+    concept = data["sector_views"]["concept"]["classified"]
+    known_suspended = data["effects"]["top200"]["suspended"]
+    confirmed = "收盘采集已确认" if data["close_confirmed"] else "收盘采集未确认"
+    desc = (f"榜单完整 {cover['total']} 只（{confirmed}）；涨幅 {cover['pct_change']}/{cover['total']}、"
+            f"成交额 {cover['amount']}/{cover['total']}、换手率 {cover['turnover_rate']}/{cover['total']}；"
+            f"概念归属 {concept}/{cover['total']}；停牌 {known_suspended}；{feedback}{note}")
+    enough = previous and previous["valid"] >= 0.8 * (previous["total"] - previous["suspended"])
+    if not enough or any(cover[k] < cover["total"] - known_suspended for k in ("pct_change", "amount", "turnover_rate")):
         return _res(chk, WARN, desc, fix=action)
     return _res(chk, OK, desc)
 

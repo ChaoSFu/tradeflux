@@ -151,6 +151,11 @@ Postgres 事务会回滚，不连累后面的模块）。
 
 默认不请求外部接口；不带 `--skip-parquet` 可同时带上已有本地日 K 分片。
 
+V3 另导出 `popularity_sector_membership.csv`（当日匹配和未匹配记录）、`popularity_sector_daily.csv`
+（主板块/概念两种分组、样本、核心标签及可比的迁移）、`popularity_cohort_outcome.csv`
+（昨榜成员固定样本及今日涨幅、来源、停牌/缺失状态）。当日榜缺失时仍可导出昨榜反馈；
+今日是否还在榜保持未知。概念存在多重归属，板块只数与金额不能横向相加。
+
 ### 活跃事件（`GET /market-recap/leader-activations?date=`）
 
 今日涨停、再次涨停（昨天没涨停且之前 60 日最高 ≥2 板）、连板延续、断板、修复启动 / 确认 / 失败

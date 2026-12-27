@@ -20,34 +20,29 @@ export default function PopularityOverview() {
   })
   const [sortKey, setSortKey] = useState<PopularitySortKey>('popularity')
   const [expandedSector, setExpandedSector] = useState<string | null>(null)
+  const [modeSelection, setMode] = useState<'concept' | 'primary' | null>(null)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<typeof FILTERS[number]>('全部')
-  const groups = useMemo(() => sortTurnoverGroups(data?.sector_groups ?? [], sortKey), [data, sortKey])
-  const stocksBySector = useMemo(() => {
-    const result = new Map<string, PopularityStock[]>()
-    for (const stock of data?.stocks ?? []) {
-      const key = stock.sector_code && stock.sector_name ? stock.sector_code : 'unclassified'
-      const members = result.get(key)
-      if (members) members.push(stock)
-      else result.set(key, [stock])
-    }
-    return result
-  }, [data])
+  const mode = modeSelection ?? (data?.sector_views?.concept.classified ? 'concept' : 'primary')
+  const view = data?.sector_views?.[mode]
+  const groups = useMemo(() => sortTurnoverGroups(view?.groups ?? [], sortKey), [view, sortKey])
+  const stocksByCode = useMemo(() => new Map((data?.stocks ?? []).map(s => [s.code, s])), [data])
   const stockByCode = useMemo(() => new Map((data?.stocks ?? []).map((s) => [s.code, s.metrics])), [data])
   const onClickStock = (code: string) => navigate(`/stocks/${code}`)
 
   if (isLoading) return <LoadingSpinner />
-  if (isError || !data?.date) {
+  if (isError || !data) {
     return <div className="card p-8 text-center text-text-muted text-sm">
-      {isError ? '人气榜读取失败，请刷新重试' : `${data?.target_date ?? ''} 暂无完整人气榜归档，等待盘后日更或补齐`}
+      {isError ? '人气榜读取失败，请刷新重试' : '暂无人气榜数据'}
     </div>
   }
 
   const expandedGroup = groups.find((g) => g.code === expandedSector)
   const coverage = data.quote_coverage
+  const feedback = data.target_feedback
   const effects = [
     ['当日 Top200', data.effects?.top200], ['当日 Top50', data.effects?.top50],
-    ['当日 Top20', data.effects?.top20], ['上一交易日 Top200 的当日反馈', data.effects?.previous],
+    ['昨榜固定样本反馈', feedback?.effect],
   ] as const
   const visible = data.stocks.filter((s) => {
     const q = search.trim()
@@ -61,12 +56,15 @@ export default function PopularityOverview() {
   return (
     <div className="space-y-4 animate-fade-in">
       <Card title="基础数据概览">
-        {data.target_date && data.date !== data.target_date && (
-          <p role="status" className="mb-2 text-xs text-warn">{data.target_date} 的完整榜单未归档，以下展示 {data.date}。</p>
-        )}
+        {data.target_date && data.date !== data.target_date && <p role="status" className="mb-2 text-xs text-warn">
+          {data.target_date} 的完整榜单未归档。{data.date ? `榜单与板块明细展示 ${data.date}。` : '暂无完整榜单可展示。'}
+        </p>}
+        {data.calendar_behind && <p role="status" className="mb-2 text-xs text-warn">
+          交易日历滞后。{!data.target_date && '目标交易日暂未确认，以下仅展示既有归档。'}
+        </p>}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[
-            ['归档日期', data.date], ['上榜只数', data.stocks.length],
+            ['归档日期', data.date ?? '—'], ['上榜只数', data.stocks.length],
             ['已知成交额', `${yi(data.total_amount ?? null)} · ${coverage?.amount ?? 0}/${data.stocks.length} 只`],
             ['较上一交易日', data.new_count == null ? '未知' : `新进 ${data.new_count} · 退出 ${data.exit_count}`],
           ].map(([label, value]) => (
@@ -75,15 +73,18 @@ export default function PopularityOverview() {
             </div>
           ))}
         </div>
-        {data.close_confirmed !== true && <p className="mt-2 text-xs text-text-muted">该归档未记录收盘采集确认。</p>}
+        {data.date && data.close_confirmed !== true && <p className="mt-2 text-xs text-text-muted">
+          {data.archive_source === 'eastmoney_dated' ? '历史日期已由排名字段验证；未在当日确认收盘采集。' : '该归档未记录收盘采集确认。'}
+        </p>}
       </Card>
       <Card title="人气股赚钱效应">
-        <p className="mb-2 text-xs text-text-muted">按有效行情等权统计；停牌和缺失不算平盘。昨榜反馈固定上一交易日完整名单，退出榜单的股票也纳入。</p>
+        <p className="mb-2 text-xs text-text-muted">Top 梯队取归档日 {data.date ?? '—'}。昨榜反馈取 {feedback?.date ?? '未确认日期'} 的行情，
+          固定跟踪 {feedback?.sample_date ?? '上一交易日'} 完整名单；停牌和缺失不算平盘。</p>
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
           {effects.map(([label, stat]) => (
             <div key={label} className="space-y-1 rounded border border-bg-border px-3 py-2">
               <p className="text-xs font-medium">{label}</p>
-              {!stat ? <p className="text-xs text-text-muted">上一交易日无完整归档，反馈未知</p> : <>
+              {!stat ? <p className="text-xs text-text-muted">无对应完整榜单，统计未知</p> : <>
                 <p className="text-xs font-mono">
                   均值 <span className={pctColor(stat.avg)}>{pctSign(stat.avg)}</span>
                   <span className="ml-2">中位 <span className={pctColor(stat.median)}>{pctSign(stat.median)}</span></span>
@@ -94,8 +95,10 @@ export default function PopularityOverview() {
                 </p>
                 <p className={`text-xs ${stat.valid < 0.8 * stat.total ? 'text-warn' : 'text-text-muted'}`}>
                   样本 {stat.valid}/{stat.total}{stat.suspended ? ` · 停牌 ${stat.suspended}` : ''}
-                  {stat.valid < 0.8 * stat.total ? ' · 覆盖偏低' : ''}
+                  {stat.missing ? ` · 缺行情 ${stat.missing}` : ''}
+                  {stat.valid < 0.8 * stat.total ? ' · 可能有样本偏差' : ''}
                 </p>
+                <p className="text-xs text-text-muted">跌超 5%：{stat.loss_over_5_pct == null ? '—' : `${stat.loss_over_5_pct}%`}</p>
               </>}
             </div>
           ))}
@@ -103,11 +106,22 @@ export default function PopularityOverview() {
       </Card>
       <Card
         title={`人气板块效应 (${groups.length})`}
-        action={<TurnoverSortControl value={sortKey} onChange={setSortKey} options={POPULARITY_SORTS} />}
+        action={<div className="flex flex-wrap justify-end gap-2">
+          {(['concept', 'primary'] as const).map(key => <button key={key} type="button" aria-pressed={mode === key}
+            className={`rounded px-1.5 text-xs ${mode === key ? 'bg-accent/15 text-accent' : 'text-text-muted'}`}
+            onClick={() => { setMode(key); setExpandedSector(null) }}>
+            {key === 'concept' ? '概念题材' : '主板块'}
+          </button>)}
+          <TurnoverSortControl value={sortKey} onChange={setSortKey} options={POPULARITY_SORTS} />
+        </div>}
       >
         <p className="text-xs text-text-muted mb-2">
-          {data.date} · 按归档主板块分组 · 归类 {data.classified_count}/{data.stocks.length} · 板块人气由 TradeFlux 计算
+          {data.date ?? '—'} · 归类 {view?.classified ?? 0}/{data.stocks.length} ·
+          {mode === 'concept' ? '同股可归属多个题材，数量与金额不可跨题材相加' : '按归档主板块，每股只计一次'}
         </p>
+        {mode === 'concept' && !view?.classified && data.date && <p className="mb-2 text-xs text-warn">
+          该日无可用概念归属快照，可切换「主板块」查看。
+        </p>}
         {coverage && [coverage.pct_change, coverage.amount, coverage.turnover_rate].some((n) => n < coverage.total) && (
           <p className="text-xs text-warn mb-2">
             行情覆盖 · 涨幅 {coverage.pct_change}/{coverage.total} · 成交额 {coverage.amount}/{coverage.total} · 换手率 {coverage.turnover_rate}/{coverage.total}
@@ -130,7 +144,7 @@ export default function PopularityOverview() {
         <SectorDetailPanel
           key={expandedGroup.code}
           group={expandedGroup}
-          stocks={stocksBySector.get(expandedGroup.code) ?? []}
+          stocks={expandedGroup.member_codes.map(code => stocksByCode.get(code)).filter((s): s is PopularityStock => !!s)}
           stockByCode={stockByCode}
           onClose={() => setExpandedSector(null)}
           onClickStock={onClickStock}

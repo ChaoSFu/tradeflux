@@ -529,18 +529,27 @@ export interface PopularitySectorGroup extends Omit<TurnoverSectorGroup, 'avg_pc
   popularity_rank: number | null
   top50_count: number
   valid_count: number
+  index_code: string | null
+  is_watched: boolean
+  member_codes: string[]
+  top20_count: number
+  core_labels: Record<string, string[]>
+  migration: { rank_change: number | null; weight_change: number; count_change: number; entered: number; exited: number } | null
+  trend: { date: string; rank: number | null; weight: number | null; count: number | null; classified?: number | null }[]
 }
 
 export interface PopularityEffect {
   total: number
   valid: number
   suspended: number
+  missing: number
   up: number
   flat: number
   down: number
   avg: number | null
   median: number | null
   up_pct: number | null
+  loss_over_5_pct: number | null
 }
 
 export interface PopularityOverviewResponse {
@@ -548,15 +557,20 @@ export interface PopularityOverviewResponse {
   target_date: string | null
   previous_date?: string | null
   close_confirmed?: boolean | null
+  calendar_behind?: boolean
+  archive_source?: string | null
   history_days: number
   stocks: PopularityStock[]
   sector_groups: PopularitySectorGroup[]
+  sector_views?: Record<'primary' | 'concept', { classified: number; groups: PopularitySectorGroup[] }>
   quote_coverage?: { total: number; pct_change: number; amount: number; turnover_rate: number }
   effects?: Record<'top200' | 'top50' | 'top20' | 'previous', PopularityEffect | null>
   new_count?: number | null
   exit_count?: number | null
   total_amount?: number | null
   classified_count?: number
+  target_feedback?: { date: string; sample_date: string | null; effect: PopularityEffect | null } | null
+  core_premium?: number | null
 }
 
 // ─── 弱转强雷达 ───────────────────────────────────────────────────────────────

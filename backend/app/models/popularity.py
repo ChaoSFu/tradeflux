@@ -34,3 +34,23 @@ class PopularityArchive(Base):
     captured_at = Column(DateTime(timezone=True), nullable=False)
     close_confirmed = Column(Boolean, nullable=False)
     source = Column(String(32), nullable=False)
+
+
+class PopularityStockSectorDaily(Base):
+    """只记录采集当日的题材与主板块；未匹配名称没有伪造的 BK 代码。"""
+
+    __tablename__ = "popularity_stock_sector_daily"
+    __table_args__ = (UniqueConstraint("trade_date", "stock_code", "membership_key",
+                                       name="uq_popularity_membership"),)
+
+    id = Column(Integer, primary_key=True)
+    trade_date = Column(Date, nullable=False, index=True)
+    stock_code = Column(String(10), nullable=False)
+    membership_key = Column(String(180), nullable=False)
+    sector_code = Column(String(20))
+    sector_name = Column(String(150), nullable=False)
+    sector_type = Column(String(16), nullable=False)
+    is_primary = Column(Boolean, nullable=False)
+    is_watched = Column(Boolean, nullable=False)
+    source = Column(String(32), nullable=False)
+    captured_at = Column(DateTime(timezone=True), nullable=False)

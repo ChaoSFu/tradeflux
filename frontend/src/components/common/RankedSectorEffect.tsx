@@ -118,7 +118,7 @@ export function SectorRow({
   const weakSample = sample != null && (sample < 3 || sample < 0.8 * group.count)
   const indexPct = 'sector_pct' in group ? group.sector_pct : sectorPctToday ?? group.avg_pct_change
   const popularityTitle = 'popularity' in group
-    ? `板块人气 ${group.popularity_rank == null ? '不排名' : '第 ' + group.popularity_rank} · ${group.popularity} 分 · 上榜 ${group.count} 只 · Top50 ${group.top50_count} 只 · 涨幅样本 ${group.valid_count}/${group.count}`
+    ? `板块人气 ${group.popularity_rank == null ? '不排名' : '第 ' + group.popularity_rank} · ${group.popularity} 分 · 上榜 ${group.count} 只 · Top50 ${group.top50_count} 只 · 涨幅样本 ${group.valid_count}/${group.count}${group.is_watched ? ' · 归档时已关注' : ''}`
     : undefined
   return (
     <button
@@ -129,8 +129,16 @@ export function SectorRow({
         active ? 'bg-accent/10 ring-1 ring-accent/30' : 'hover:bg-bg-elevated',
       )}
     >
-      <div className="w-28 shrink-0 flex items-center gap-1" title={popularityTitle}>
+      <div className={cn('shrink-0 flex items-center gap-1', 'popularity' in group ? 'w-44' : 'w-28')} title={popularityTitle}>
+        {'popularity_rank' in group && group.popularity_rank != null && (
+          <span className="text-[10px] text-text-muted">#{group.popularity_rank}</span>
+        )}
         <SectorTag name={group.name} />
+        {'migration' in group && group.migration?.rank_change != null && group.migration.rank_change !== 0 && (
+          <span className={cn('text-[10px]', pctColor(group.migration.rank_change))}>
+            {group.migration.rank_change > 0 ? '↑' : '↓'}{Math.abs(group.migration.rank_change)}
+          </span>
+        )}
         {group.new_count > 0 && (
           <Badge variant="accent" className="gap-0.5 shrink-0">
             <Sparkles className="w-2.5 h-2.5" />{group.new_count}
@@ -241,13 +249,14 @@ const MAX_VISIBLE_SECTORS = 4
  *  仅用 showSector 控制是否多展示一列板块归属——同强势股概览/活跃股池，展示该股票
  *  全部所属板块（Stock.sectors），而非成交额概览自己的单一板块归属字段。 */
 export function StockDetailTable({
-  stocks, stockByCode, showSector, showPopularity, onClickStock,
+  stocks, stockByCode, showSector, showPopularity, onClickStock, coreLabels,
 }: {
   stocks: RankedStock[]
   stockByCode: ReadonlyMap<string, RankedStockMetrics>
   showSector?: boolean
   showPopularity?: boolean
   onClickStock: (code: string) => void
+  coreLabels?: Record<string, string[]>
 }) {
   const [sortKey, setSortKey] = useState<TurnoverStockSortKey | null>(showPopularity ? 'rank' : null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(showPopularity ? 'asc' : 'desc')
@@ -315,6 +324,7 @@ export function StockDetailTable({
                         <Sparkles className="w-2.5 h-2.5" /> {showPopularity ? '新进' : 'NEW'}
                       </Badge>
                     )}
+                    {coreLabels?.[s.code]?.map(label => <Badge key={label} variant="accent">{label}</Badge>)}
                   </div>
                 </td>
                 {showSector && (
@@ -450,7 +460,20 @@ export function SectorDetailPanel({
       </button>
 
       <div className="border-t border-bg-border/30">
-        <StockDetailTable stocks={stocks} stockByCode={stockByCode} showSector showPopularity={isPopularity} onClickStock={onClickStock} />
+        {'trend' in group && group.code !== 'unclassified' && (
+          <div className="space-y-1 px-4 py-2 text-xs text-text-muted">
+            <p>Top20 {group.top20_count} · Top50 {group.top50_count} · 有效涨幅 {group.valid_count}/{group.count}
+              {group.index_code == null && ' · 概念名称未匹配板块代码'}
+            </p>
+            <p>{group.migration
+              ? `较前日：人气权重 ${group.migration.weight_change} · 上榜数变化 ${group.migration.count_change} · 真新进 ${group.migration.entered} · 真退榜 ${group.migration.exited}`
+              : '前日归属或覆盖不可比，人气迁移未知'}</p>
+            <p>近五日快照（名次/权重/只数；归类未满标 *）：{group.trend.map(t =>
+              `${t.date.slice(5)} ${t.rank == null ? '—' : `#${t.rank}/${t.weight}/${t.count}${t.classified !== 200 ? '*' : ''}`}`).join(' · ')}</p>
+          </div>
+        )}
+        <StockDetailTable stocks={stocks} stockByCode={stockByCode} showSector showPopularity={isPopularity}
+          coreLabels={'core_labels' in group ? group.core_labels : undefined} onClickStock={onClickStock} />
       </div>
     </div>
   )

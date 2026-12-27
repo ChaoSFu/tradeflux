@@ -4,21 +4,21 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..models.market_index import IndexDailySnapshot, SectorIndexDaily
-from ..models.popularity import PopularityArchive, PopularityStockDaily
+from ..models.market_index import IndexDailySnapshot
+from ..models.popularity import PopularityArchive, PopularityStockDaily, PopularityStockSectorDaily
 from ..models.sector import Sector
-from ..models.stock import Stock, StockDailySnapshot, StockSuspensionDay
-from ..models.stock_day_fact import StockDayFact
+from ..models.stock import Stock, StockDailySnapshot
 from . import prompt_api
 from .eastmoney_fetcher import SH_TZ, bar_is_settled
+from .pool_config_service import POPULARITY_DEFAULT, popularity_prompt
+from .popularity_quotes import DailyQuotes, QUOTE_FIELDS, store_missing_facts
+from .popularity_sectors import sector_views
 from .trading_calendar import get_trading_days
-from .turnover_service import _classify_bias
 
 TOP_LIMIT = 200
-QUOTE_FIELDS = {"amount": "TRADING_VOLUMES", "pct_change": "CHG", "turnover_rate": "TURNOVER_RATE"}
 QUOTE_LABELS = "涨跌幅", "成交额", "换手率"
 
 
@@ -38,7 +38,8 @@ def _quote_values(item: dict, day: date, current_settled: bool) -> dict:
     for name, key in QUOTE_FIELDS.items():
         dated = prompt_api._dated(item, key, day)
         value = prompt_api.cn_number(dated)
-        if value is None and current_settled:
+        has_dated_column = any(col.startswith(key) and "{" in col for col in item)
+        if value is None and current_settled and not has_dated_column:
             # 最新交易日的选股结果可能只发无日期列。跨日历史仍只认带日期的数据。
             value = prompt_api.cn_number(item.get(key))
         values[name] = value
@@ -57,9 +58,10 @@ def _quote_keyword(day: date) -> str:
     return "；".join(ds + label for label in QUOTE_LABELS)
 
 
-def fetch_popularity_on(day: date, *, market_now: datetime | None = None) -> list[dict]:
+def fetch_popularity_on(day: date, *, market_now: datetime | None = None,
+                        template: str = POPULARITY_DEFAULT) -> list[dict]:
     ds = prompt_api.date_phrase(day)
-    keyword = f"{ds}人气排名前{TOP_LIMIT}；{_quote_keyword(day)}；所属行业；所属概念"
+    keyword = template.replace("{date}", ds)
     items, total = prompt_api.search_all(keyword, page_size=100, max_pages=2)
     current_settled = _is_current_settled(day, market_now)
     rows = []
@@ -91,28 +93,56 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
         now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
         if not bar_is_settled(day, now):
             raise prompt_api.PromptError(f"{day} 尚未收盘，跳过正式归档")
-    rows = fetch_popularity_on(day, market_now=market_now)
-    sectors = db.query(Sector).filter(Sector.is_watched.is_(True)).order_by(Sector.code).all()
-    by_id = {s.id: s for s in sectors}
+    rows = fetch_popularity_on(day, market_now=market_now, template=popularity_prompt(db))
+    sectors = db.query(Sector).order_by(Sector.is_watched.desc(), Sector.code).all()
+    by_id = {s.id: s for s in sectors if s.is_watched}
     by_name: dict[str, Sector] = {}
+    by_type = {}
     for sector in sectors:
-        by_name.setdefault(sector.name, sector)
+        if sector.is_watched:
+            by_name.setdefault(sector.name, sector)
+        by_type.setdefault((sector.sector_type, sector.name), sector)
     current_settled = _is_current_settled(day, market_now)
     # 当前主板块与概念字段没有历史日期。历史榜单回填只保留已有归属，不能套用今日关系。
     primary = (dict(db.query(Stock.code, Stock.primary_sector_id)
                     .filter(Stock.code.in_([r["stock_code"] for r in rows]))) if current_settled else {})
     previous_sectors = {r.stock_code: (r.sector_code, r.sector_name)
                         for r in db.query(PopularityStockDaily).filter_by(date=day)}
+    captured_at = datetime.now(timezone.utc)
+    membership = PopularityStockSectorDaily
+    if current_settled:
+        db.query(membership).filter_by(trade_date=day).delete(synchronize_session=False)
     db.query(PopularityStockDaily).filter_by(date=day).delete(synchronize_session="fetch")
     for row in rows:
         # 与成交额概览一样，每股只计入一个已关注板块。新面孔复用同批榜单带回的题材信息。
-        names = [*row.pop("concepts"), row.pop("industry")]
+        concepts, industry = row.pop("concepts"), row.pop("industry")
+        names = [*concepts, industry]
         sector = (by_id.get(primary.get(row["stock_code"])) or next(
             (by_name[name] for name in names if name in by_name), None)) if current_settled else None
         code, name = (sector.code, sector.name) if sector else previous_sectors.get(row["stock_code"], (None, None))
         db.add(PopularityStockDaily(date=day, sector_code=code, sector_name=name, **row))
-    db.merge(PopularityArchive(date=day, captured_at=datetime.now(timezone.utc),
-                               close_confirmed=current_settled, source="eastmoney"))
+        if not current_settled:
+            continue
+        members = {}
+        for kind, labels in (("concept", concepts), ("industry", [industry])):
+            for label in dict.fromkeys(n.strip() for n in labels if n and len(n.strip()) <= 150):
+                if not label:
+                    continue
+                match = by_type.get((kind, label))
+                key = match.code if match else f"unmatched:{kind}:{label}"
+                members[key] = dict(sector_code=match.code if match else None, sector_name=label,
+                                    sector_type=kind, is_primary=key == code,
+                                    is_watched=bool(match and match.is_watched), source="ranking")
+        if code and name and code not in members:
+            members[code] = dict(sector_code=code, sector_name=name,
+                                 sector_type=(sector.sector_type or "other") if sector else "other",
+                                 is_primary=True, is_watched=True, source="local_primary")
+        # 只标记接口确实给了的归属。没有相应行表示缺失，不代表股票没有题材。
+        for key, info in members.items():
+            db.add(membership(trade_date=day, stock_code=row["stock_code"], membership_key=key,
+                              captured_at=captured_at, **info))
+    db.merge(PopularityArchive(date=day, captured_at=captured_at, close_confirmed=current_settled,
+                               source="eastmoney_close" if current_settled else "eastmoney_dated"))
     try:
         db.commit()
     except Exception:
@@ -122,81 +152,65 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
 
 
 def quote_coverage(db: Session, day: date) -> dict:
-    columns = [getattr(PopularityStockDaily, name) for name in QUOTE_FIELDS]
-    counts = db.query(func.count(PopularityStockDaily.id), *(func.count(c) for c in columns)).filter(
-        PopularityStockDaily.date == day).one()
-    return dict(zip(("total", *QUOTE_FIELDS), counts))
+    rows = _rankings(db, day)
+    quotes = DailyQuotes(db, day, [r.stock_code for r in rows], rows)
+    counts = Counter()
+    for r in rows:
+        values, _ = quotes.resolve(r.stock_code)
+        counts.update(k for k, value in values.items() if value is not None)
+    return {"total": len(rows), **{k: counts[k] for k in QUOTE_FIELDS}}
 
 
-def _local_quotes(db: Session, day: date, codes) -> tuple[dict, dict, set]:
-    if not codes:
-        return {}, {}, set()
-    suspended = {code for (code,) in db.query(Stock.code).join(
-        StockSuspensionDay, StockSuspensionDay.stock_id == Stock.id
-    ).filter(Stock.code.in_(codes), StockSuspensionDay.date == day)}
-    snapshots = dict(db.query(Stock.code, StockDailySnapshot)
-                     .join(Stock, StockDailySnapshot.stock_id == Stock.id)
-                     .filter(Stock.code.in_(codes), StockDailySnapshot.date == day,
-                             StockDailySnapshot.is_settled.is_(True)))
-    facts = {r.stock_code: r for r in db.query(StockDayFact).filter(
-        StockDayFact.stock_code.in_(codes), StockDayFact.trade_date == day, StockDayFact.settled.is_(True))}
-    return snapshots, facts, suspended
-
-
-def _combined_quote(snapshot, fact) -> dict:
-    values = {}
-    for field in QUOTE_FIELDS:
-        value = getattr(snapshot, field, None)
-        if value is None:
-            value = getattr(fact, field, None)
-            if field == "amount" and value is not None:
-                value *= 1e8
-        values[field] = value
-    return values
+def _rankings(db, day):
+    return (db.query(PopularityStockDaily).filter_by(date=day)
+            .order_by(PopularityStockDaily.rank).all()) if day else []
 
 
 def repair_popularity_quotes(db: Session, day: date, *, market_now: datetime | None = None,
-                             max_requests: int | None = None) -> int:
-    """保留原榜单，先复用同日已结算行情，再批量补仍缺的字段。"""
-    rows = db.query(PopularityStockDaily).filter(
-        PopularityStockDaily.date == day,
-        or_(*(getattr(PopularityStockDaily, name).is_(None) for name in QUOTE_FIELDS)),
-    ).order_by(PopularityStockDaily.rank).all()
-    if not rows:
+                             max_requests: int = 1) -> int:
+    """今日与昨榜共用一批；不改原始榜单，补回的终值供其他本地模块复用。"""
+    left = prompt_api.task_left()
+    if max_requests <= 0 or left == 0:
         return 0
-
-    def missing(row):
-        return any(getattr(row, name) is None for name in QUOTE_FIELDS)
-
-    updated = set()
-
-    def fill(row, values):
-        for name, value in values.items():
-            if value is not None and getattr(row, name) is None:
-                setattr(row, name, value)
-                updated.add(row.stock_code)
-
-    snapshots, facts, suspended = _local_quotes(db, day, [r.stock_code for r in rows])
-    for row in rows:
-        if row.stock_code not in suspended:
-            fill(row, _combined_quote(snapshots.get(row.stock_code), facts.get(row.stock_code)))
-    if updated:
-        db.commit()
-
-    remaining = [row for row in rows if missing(row) and row.stock_code not in suspended]
+    if market_now is not None:
+        market_now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
+        if not bar_is_settled(day, market_now):
+            return 0
+    rows = _rankings(db, day)
+    current = rows if complete_rows(rows) else []
+    prev_day = _previous_day(db, day)
+    previous = _rankings(db, prev_day)
+    previous = previous if complete_rows(previous) else []
+    codes = {r.stock_code for r in [*current, *previous]}
+    quotes = DailyQuotes(db, day, codes, current)
+    needs = {}
+    for r in previous:
+        code = r.stock_code
+        if code not in quotes.suspended and quotes.resolve(code)[0]["pct_change"] is None:
+            needs[code] = {"pct_change"}
+    for r in current:
+        code = r.stock_code
+        if code in quotes.suspended:
+            continue
+        missing = {k for k, v in quotes.resolve(code)[0].items() if v is None}
+        if missing:
+            needs.setdefault(code, set()).update(missing)
+    chunk = list(needs)[:prompt_api.CODES_PER_QUERY]
+    if not chunk:
+        return 0
     current_settled = _is_current_settled(day, market_now)
-    for start in range(0, len(remaining), prompt_api.CODES_PER_QUERY):
-        if max_requests is not None and start // prompt_api.CODES_PER_QUERY >= max_requests:
-            break
-        chunk = {row.stock_code: row for row in remaining[start:start + prompt_api.CODES_PER_QUERY]}
-        keyword = prompt_api.codes_keyword(list(chunk), _quote_keyword(day))
-        items, _ = prompt_api.search_all(keyword, page_size=100, max_pages=1)
-        for item in items:
-            row = chunk.get(str(item.get("SECURITY_CODE") or "").strip())
-            if row is not None:
-                fill(row, _quote_values(item, day, current_settled))
-        db.commit()
-    return len(updated)
+    keyword = prompt_api.codes_keyword(chunk, _quote_keyword(day))
+    items, _ = prompt_api.search_all(keyword, page_size=100, max_pages=1)
+    out = {}
+    for item in items:
+        code = str(item.get("SECURITY_CODE") or "").strip()
+        if code in chunk:
+            values = {k: v for k, v in _quote_values(item, day, current_settled).items()
+                      if v is not None and k in needs[code]}
+            if values:
+                out[code] = values
+    store_missing_facts(db, day, out)
+    return len(out)
 
 
 def recent_sessions(db: Session, day: date, count: int = 5) -> list[date]:
@@ -213,51 +227,122 @@ def recent_sessions(db: Session, day: date, count: int = 5) -> list[date]:
     return sorted(days)[-count:]
 
 
+def _previous_day(db, day):
+    sessions = recent_sessions(db, day - timedelta(days=1), 1)
+    return sessions[-1] if sessions else None
+
+
+def get_previous_feedback(db, day, *, details=False):
+    """与当日榜单有无无关：仅前一交易日完整榜单能定义固定样本。"""
+    prev_day = _previous_day(db, day)
+    previous = _rankings(db, prev_day)
+    out = {"date": day, "sample_date": prev_day, "effect": None, "rows": []}
+    if not complete_rows(previous):
+        return out
+    today = _rankings(db, day)
+    today = today if complete_rows(today) else []
+    current = {r.stock_code for r in today}
+    quotes = DailyQuotes(db, day, [r.stock_code for r in previous], today)
+    values, suspended = [], 0
+    for r in previous:
+        value, source = quotes.resolve(r.stock_code)
+        pct = value["pct_change"]
+        stopped = r.stock_code in quotes.suspended
+        suspended += stopped
+        if pct is not None:
+            values.append(pct)
+        if details:
+            out["rows"].append({"date": day, "sample_date": prev_day, "stock_code": r.stock_code,
+                                "rank": r.rank, "pct_change": pct, "source": source.get("pct_change"),
+                                "status": "suspended" if stopped else "valid" if pct is not None else "missing",
+                                "still_ranked": (r.stock_code in current) if today else None})
+    out["effect"] = _effect(values, len(previous), suspended)
+    return out
+
+
 def get_popularity_stock(db: Session, code: str) -> dict | None:
-    row = db.scalars(select(PopularityStockDaily)
-                     .where(PopularityStockDaily.stock_code == code)
-                     .order_by(PopularityStockDaily.date.desc()).limit(1)).first()
+    state = archive_date_state(db)
+    target = state["target"] or state["cutoff"]
+    sessions = recent_sessions(db, target, 20)
+    by_day = defaultdict(list)
+    for r in db.query(PopularityStockDaily).filter(PopularityStockDaily.date.in_(sessions)):
+        by_day[r.date].append(r)
+    complete = {d for d, rows in by_day.items() if complete_rows(rows)}
+    ranked = {d: next((r for r in by_day[d] if r.stock_code == code), None) for d in complete}
+    candidates = (db.query(PopularityStockDaily).filter_by(stock_code=code)
+                  .filter(PopularityStockDaily.date <= target).order_by(PopularityStockDaily.date.desc()))
+    row = next((r for r in candidates if r.date in complete or (
+        r.date not in sessions and has_complete_archive(db, r.date))), None)
     if row is None:
         return None
+    prior = _previous_day(db, row.date)
+    prev_rank = next((r.rank for r in _rankings(db, prior) if r.stock_code == code), None) if (
+        prior and (prior in complete or (prior not in sessions and has_complete_archive(db, prior)))) else None
+    values, _ = DailyQuotes(db, row.date, [code], [row]).resolve(code)
     return {"date": row.date, "code": row.stock_code, "name": row.stock_name,
-            "rank": row.rank, "sector_name": row.sector_name, "amount": row.amount,
-            "pct_change": row.pct_change, "turnover_rate": row.turnover_rate}
+            "rank": row.rank, "sector_name": row.sector_name, **values,
+            "calendar_behind": state["calendar_behind"],
+            "rank_change": prev_rank - row.rank if prev_rank is not None else None,
+            "windows": {n: {"sessions": len(sessions[-n:]), "covered": sum(d in complete for d in sessions[-n:]),
+                            "appearances": sum(ranked.get(d) is not None for d in sessions[-n:])} for n in (5, 20)},
+            "trend": [{"date": d, "rank": ranked[d].rank if ranked.get(d) else None,
+                       "status": "ranked" if ranked.get(d) else "unranked" if d in complete else "missing"}
+                      for d in sessions]}
 
 
 def _effect(changes: list[float], total: int, suspended: int = 0) -> dict:
     n = len(changes)
     up, down = sum(p > 0 for p in changes), sum(p < 0 for p in changes)
     return {"total": total, "valid": n, "suspended": suspended, "up": up, "down": down,
+            "missing": total - n - suspended,
             "flat": n - up - down, "avg": round(sum(changes) / n, 2) if n else None,
             "median": round(median(changes), 2) if n else None,
-            "up_pct": round(100 * up / n, 1) if n else None}
+            "up_pct": round(100 * up / n, 1) if n else None,
+            "loss_over_5_pct": round(100 * sum(p < -5 for p in changes) / n, 1) if n else None}
 
 
-def target_archive_day(db: Session, now: datetime | None = None) -> date | None:
+def archive_date_state(db: Session, now: datetime | None = None):
     now = now or datetime.now(SH_TZ)
     if now.tzinfo is not None:
         now = now.astimezone(SH_TZ)
     # 与收盘后日更/体检同一口径；不猜没有日历/快照支持的交易日。
     cutoff = now.date() if (now.hour, now.minute) >= (15, 30) else now.date() - timedelta(days=1)
-    return next(iter(recent_sessions(db, cutoff, 1)), None)
+    calendar = get_trading_days(db, cached_only=True) or []
+    latest = next(iter(recent_sessions(db, cutoff, 1)), None)
+    # 周末应核对至最近工作日，节假日只有日历覆盖后才能断定。
+    boundary = cutoff
+    while boundary.weekday() >= 5:
+        boundary -= timedelta(days=1)
+    behind = not calendar or calendar[-1] < boundary
+    confirmed = not behind or (latest is not None and latest >= boundary)
+    return {"target": latest if confirmed else None, "cutoff": cutoff, "calendar_behind": behind}
+
+
+def target_archive_day(db: Session, now: datetime | None = None) -> date | None:
+    return archive_date_state(db, now)["target"]
 
 
 def get_popularity_overview(db: Session, *, as_of: date | None = None, now: datetime | None = None,
                             include_stocks: bool = True, allow_stale: bool = True) -> dict:
-    target = as_of or target_archive_day(db, now)
+    state = archive_date_state(db, now) if as_of is None else {"target": as_of, "cutoff": as_of, "calendar_behind": False}
+    target = state["target"]
+    limit = target or state["cutoff"]
+    feedback = get_previous_feedback(db, target) if target else None
+    status = {"target_date": target.isoformat() if target else None, "calendar_behind": state["calendar_behind"],
+              "target_feedback": feedback}
     day = None
     # 完整旧榜优先于部分新榜；没有任何完整榜时不把截断快照当作 Top200。
     if target is not None and not allow_stale:
         day = target if has_complete_archive(db, target) else None
-    elif target is not None:
+    elif allow_stale:
         m = PopularityStockDaily
-        candidates = (db.query(m.date).filter(m.date <= target).group_by(m.date)
+        candidates = (db.query(m.date).filter(m.date <= limit).group_by(m.date)
                       .having(func.count() == TOP_LIMIT, func.count(func.distinct(m.rank)) == TOP_LIMIT,
                               func.min(m.rank) == 1, func.max(m.rank) == TOP_LIMIT,
                               func.count(func.distinct(m.stock_code)) == TOP_LIMIT).order_by(m.date.desc()))
         day = next((d for (d,) in candidates if has_complete_archive(db, d)), None)
     if day is None:
-        return {"date": None, "target_date": target, "history_days": 0, "stocks": [], "sector_groups": []}
+        return {"date": None, **status, "history_days": 0, "stocks": [], "sector_groups": []}
     sessions = recent_sessions(db, day)
     prev_day = sessions[-2] if len(sessions) > 1 else None
     rows = (db.query(PopularityStockDaily).filter(PopularityStockDaily.date.in_(sessions))
@@ -270,25 +355,14 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
     previous = {r.stock_code: r.rank for r in by_day[prev_day]} if prev_day in complete_days else None
     appearances = Counter(r.stock_code for r in rows if r.date in complete_days)
     current = [r for r in rows if r.date == day]
-    codes = {r.stock_code for r in current} | set(previous or {})
-    snapshots, facts, suspended = _local_quotes(db, day, codes)
+    daily = DailyQuotes(db, day, [r.stock_code for r in current], current)
     archive = db.get(PopularityArchive, day)
-    index_pcts = dict(db.query(SectorIndexDaily.sector_code, SectorIndexDaily.pct_change).filter(
-        SectorIndexDaily.date == day,
-        SectorIndexDaily.sector_code.in_({r.sector_code for r in current if r.sector_code}),
-    ))
     stocks = []
-    groups = defaultdict(list)
     for r in current:
         prev_rank = (previous or {}).get(r.stock_code)
-        snap = snapshots.get(r.stock_code)
-        fact = facts.get(r.stock_code)
-        quotes = _combined_quote(snap, fact)
-        for field in QUOTE_FIELDS:
-            if r.stock_code in suspended:
-                quotes[field] = None
-            elif quotes[field] is None:
-                quotes[field] = getattr(r, field)
+        snap = daily.snapshots.get(r.stock_code)
+        fact = daily.facts.get(r.stock_code)
+        quotes, sources = daily.resolve(r.stock_code)
         metrics = {key: getattr(snap, attr, None) for key, attr in (
             ("today_board_count", "board_count"), ("limit_up_days_10d", "limit_up_days_10d"),
             ("limit_up_days_20d", "limit_up_days_20d"), ("pct_change_10d", "pct_change_10d"),
@@ -299,36 +373,13 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
             if metrics[key] is None:
                 metrics[key] = getattr(fact, key, None)
         s = {"code": r.stock_code, "name": r.stock_name, "rank": r.rank,
-             **quotes, "suspended": r.stock_code in suspended, "metrics": metrics,
+             **quotes, "quote_sources": sources, "suspended": r.stock_code in daily.suspended, "metrics": metrics,
              "market": r.market, "sector_code": r.sector_code, "sector_name": r.sector_name,
              "rank_change": prev_rank - r.rank if prev_rank is not None else None,
              "appearances_5d": appearances[r.stock_code] if history_days == 5 else None,
              "is_new": prev_rank is None if previous is not None else None}
         stocks.append(s)
-        groups[(r.sector_code, r.sector_name) if r.sector_code and r.sector_name
-               else ("unclassified", "未分类")].append(s)
-
-    sector_groups = []
-    for (code, name), members in groups.items():
-        changes = [s["pct_change"] for s in members if s["pct_change"] is not None]
-        amounts = [s["amount"] for s in members if s["amount"] is not None]
-        up, down = sum(p > 0 for p in changes), sum(p < 0 for p in changes)
-        avg = sum(changes) / len(changes) if changes else None
-        sector_groups.append({
-            "code": code, "name": name, "count": len(members), "sector_pct": index_pcts.get(code),
-            "avg_pct_change": round(avg, 2) if avg is not None else None,
-            "up_count": up, "down_count": down, "flat_count": len(changes) - up - down,
-            "total_amount": sum(amounts) if amounts else None,
-            "new_count": sum(s["is_new"] is True for s in members),
-            "valid_count": len(changes),
-            "bias": _classify_bias(avg, up / len(changes), down / len(changes))
-            if len(changes) >= 3 and len(changes) >= 0.8 * len(members) else "mixed",
-            "popularity": sum(TOP_LIMIT + 1 - s["rank"] for s in members),
-            "top50_count": sum(s["rank"] <= 50 for s in members),
-        })
-    sector_groups.sort(key=lambda g: (g["code"] == "unclassified", -g["popularity"], g["name"], g["code"]))
-    for i, group in enumerate(sector_groups, 1):
-        group["popularity_rank"] = i if group["code"] != "unclassified" else None
+    views = sector_views(db, day, sessions, by_day, complete_days, stocks)
     coverage = {"total": len(stocks), **{
         field: sum(s[field] is not None for s in stocks) for field in QUOTE_FIELDS
     }}
@@ -338,22 +389,17 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
         sample = stocks[:n]
         effects[f"top{n}"] = _effect([s["pct_change"] for s in sample if s["pct_change"] is not None],
                                     len(sample), sum(s["suspended"] for s in sample))
-    effects["previous"] = None
-    if previous is not None:
-        values = []
-        for code in previous:
-            if code in suspended:
-                continue
-            value = (current_by_code[code]["pct_change"] if code in current_by_code
-                     else _combined_quote(snapshots.get(code), facts.get(code))["pct_change"])
-            if value is not None:
-                values.append(value)
-        effects["previous"] = _effect(values, len(previous), len(suspended & set(previous)))
-    return {"date": day.isoformat(), "target_date": target.isoformat() if target else None,
+    effects["previous"] = (feedback if target == day else get_previous_feedback(db, day))["effect"]
+    top20, top200 = effects["top20"], effects["top200"]
+    premium = round(top20["avg"] - top200["avg"], 2) if all(
+        s["valid"] >= 0.8 * s["total"] and s["avg"] is not None for s in (top20, top200)) else None
+    return {"date": day.isoformat(), **status,
             "previous_date": prev_day.isoformat() if prev_day else None,
             "close_confirmed": archive.close_confirmed if archive else None,
             "history_days": history_days, "stocks": stocks if include_stocks else [],
-            "sector_groups": sector_groups, "quote_coverage": coverage, "effects": effects,
+            "archive_source": archive.source if archive else None,
+            "sector_groups": views["primary"]["groups"], "sector_views": views, "quote_coverage": coverage,
+            "effects": effects, "core_premium": premium,
             "total_amount": sum(s["amount"] or 0 for s in stocks) if coverage["amount"] else None,
             "classified_count": sum(bool(s["sector_code"] and s["sector_name"]) for s in stocks),
             "new_count": sum(s["is_new"] is True for s in stocks) if previous is not None else None,

@@ -1,7 +1,7 @@
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { fetchStock, fetchStockSnapshots } from '@/api/stocks'
-import { fetchPopularityStock } from '@/api/popularity'
+import { fetchPopularityStock, type PopularityStockSnapshot } from '@/api/popularity'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
@@ -24,6 +24,26 @@ import { pct, pctColor } from '@/utils/format'
 
 const isNotFound = (error: Error | null) => error != null && 'status' in error && error.status === 404
 
+function PopularityHistory({ data }: { data: PopularityStockSnapshot }) {
+  return (
+    <Card title="个股人气">
+      <p className="text-xs text-text-secondary">最近上榜 {data.date} · 第 {data.rank} 名
+        {data.rank_change != null && ` · 较上一交易日 ${data.rank_change > 0 ? '+' : ''}${data.rank_change} 位`}
+        {data.calendar_behind && ' · 日历滞后，按已有交易日展示'}
+      </p>
+      <p className="my-1 text-xs text-text-muted">
+        {([5, 20] as const).map(n => `近${n}日：已知上榜 ${data.windows[n].appearances} 次（归档 ${data.windows[n].covered}/${n} 日）`).join(' · ')}
+      </p>
+      <div className="flex flex-wrap gap-1" aria-label="近20个交易日真实人气排名">
+        {data.trend.map(d => <span key={d.date}
+          className={`rounded border border-bg-border px-1.5 py-0.5 text-[10px] ${d.status === 'ranked' ? 'text-accent' : 'text-text-muted'}`}>
+          {d.date.slice(5)} {d.rank != null ? `#${d.rank}` : d.status === 'unranked' ? '未上榜' : '缺归档'}
+        </span>)}
+      </div>
+    </Card>
+  )
+}
+
 export default function StockDetail() {
   const { code } = useParams<{ code: string }>()
   const navigate = useNavigate()
@@ -40,7 +60,7 @@ export default function StockDetail() {
   const { data: popularity, isLoading: loadingPopularity } = useQuery({
     queryKey: ['popularity-stock', code],
     queryFn: () => fetchPopularityStock(code!),
-    enabled: !!code && isNotFound(stockError),
+    enabled: !!code,
     retry: false,
   })
 
@@ -50,10 +70,10 @@ export default function StockDetail() {
     enabled: !!stock,
   })
 
-  if (loadingStock || loadingPopularity) return <LoadingSpinner />
+  if (loadingStock || (!stock && loadingPopularity)) return <LoadingSpinner />
   if (!stock && popularity) {
     return (
-      <Card title={`${popularity.name} ${popularity.code}`} action={
+      <div className="space-y-4"><Card title={`${popularity.name} ${popularity.code}`} action={
         <button className="text-text-muted hover:text-text-primary" onClick={() => navigate(-1)} aria-label="返回">
           <ArrowLeft className="w-4 h-4" />
         </button>
@@ -67,7 +87,7 @@ export default function StockDetail() {
           <span>换手率 {pct(popularity.turnover_rate)}</span>
         </div>
         <p className="text-xs text-text-muted mt-2">该股暂无强势池评分和日线快照。</p>
-      </Card>
+      </Card><PopularityHistory data={popularity} /></div>
     )
   }
   if (!stock) return <div className="text-text-muted text-sm p-8">未找到该股票</div>
@@ -84,6 +104,7 @@ export default function StockDetail() {
 
   return (
     <div className="space-y-4 animate-fade-in">
+      {popularity && <PopularityHistory data={popularity} />}
       {/* Header */}
       <div className="flex items-center gap-3">
         <button

@@ -38,12 +38,10 @@ function PopularityRecap({ date }: { date: string }) {
       <p className="mb-1 text-text-secondary">东财人气股 · {date}
         {data?.new_count != null && <span className="ml-2 text-text-muted">新进 {data.new_count} / 退出 {data.exit_count}</span>}
       </p>
-      {!data?.effects ? <p className="text-text-muted">
-        {isLoading ? '读取归档…' : isError ? '人气统计读取失败' : '无完整榜单，不使用其他日期代替'}
-      </p> : (
+      {!data ? <p className="text-text-muted">{isLoading ? '读取归档…' : isError ? '人气统计读取失败' : '无统计'}</p> : (
         <div className="flex flex-wrap gap-x-4 gap-y-1">
           {labels.map(([key, label]) => {
-            const s = data.effects?.[key]
+            const s = key === 'previous' ? data.target_feedback?.effect : data.effects?.[key]
             return <span key={key} className="text-text-muted">
               {label}：{s && s.valid > 0 ? <>
                 <span className={pctColor(s.avg)}>{pctSign(s.avg)}</span> · 上涨 {s.up_pct}% ·
@@ -51,6 +49,7 @@ function PopularityRecap({ date }: { date: string }) {
               </> : '未知'}
             </span>
           })}
+          {data.core_premium != null && <span className="text-text-muted">核心人气溢价 {data.core_premium.toFixed(2)} 个百分点</span>}
         </div>
       )}
     </div>

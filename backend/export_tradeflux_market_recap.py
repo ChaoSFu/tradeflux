@@ -40,6 +40,7 @@ DATE_TABLES = {
     "turnover_pool_daily": "date",
     "popularity_stock_daily": "date",
     "popularity_archive": "date",
+    "popularity_stock_sector_daily": "trade_date",
     "stock_day_facts": "trade_date",
     "large_cap_market_daily": "trade_date",
     "large_cap_sync_batch": "trade_date",
@@ -118,25 +119,57 @@ def export_sql(conn, table, stmt, dst, date_col, target):
             "rows_by_date": dict(sorted(per_date.items())), "columns": keys}
 
 
-def export_popularity_summary(db, days, dst):
+def export_popularity_summary(db, days, dst, analyses=None):
     """复用页面口径，但缺失日期绝不拿旧榜代替；只读、不发外部请求。"""
     from app.services.popularity_service import get_popularity_overview
 
-    fields = ["date", "cohort", "sample_date", "status", "total", "valid", "suspended",
-              "up", "flat", "down", "avg", "median", "up_pct", "new_count", "exit_count", "close_confirmed"]
+    fields = ["date", "cohort", "sample_date", "status", "total", "valid", "suspended", "missing",
+              "up", "flat", "down", "avg", "median", "up_pct", "loss_over_5_pct",
+              "new_count", "exit_count", "close_confirmed", "core_premium"]
     with dst.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for d in days:
-            day = get_popularity_overview(db, as_of=d, include_stocks=False, allow_stale=False)
+            day = analyses[d] if analyses is not None else get_popularity_overview(
+                db, as_of=d, include_stocks=False, allow_stale=False)
             for cohort in ("top200", "top50", "top20", "previous"):
-                result = day.get("effects", {}).get(cohort)
+                previous = day.get("target_feedback") or {}
+                result = previous.get("effect") if cohort == "previous" else day.get("effects", {}).get(cohort)
                 writer.writerow({"date": d, "cohort": cohort, "status": "ok" if result else "missing_archive",
-                                 "sample_date": (day.get("previous_date") if cohort == "previous" else d),
+                                 "sample_date": (previous.get("sample_date") if cohort == "previous" else d),
                                  "new_count": day.get("new_count"), "exit_count": day.get("exit_count"),
-                                 "close_confirmed": day.get("close_confirmed"), **(result or {})})
+                                 "close_confirmed": day.get("close_confirmed"),
+                                 "core_premium": day.get("core_premium"), **(result or {})})
     return {"table": "popularity_summary_daily", "file": dst.name, "rows": len(days) * 4,
             "status": "derived", "date_column": "date", "columns": fields}
+
+
+def export_popularity_details(db, days, dst, analyses):
+    from app.services.popularity_service import get_previous_feedback
+
+    specs = {
+        "popularity_sector_daily": ["date", "mode", "code", "name", "index_code", "popularity_rank",
+                                    "popularity", "count", "top20_count", "top50_count", "up_count",
+                                    "flat_count", "down_count", "avg_pct_change", "valid_count",
+                                    "sector_pct", "total_amount", "migration", "core_labels"],
+        "popularity_cohort_outcome": ["date", "sample_date", "stock_code", "rank", "pct_change",
+                                     "source", "status", "still_ranked"],
+    }
+    ledgers = {key: [] for key in specs}
+    for d in days:
+        overview = analyses[d]
+        for mode, view in overview.get("sector_views", {}).items():
+            for g in view["groups"]:
+                ledgers["popularity_sector_daily"].append({**g, "date": d, "mode": mode})
+        ledgers["popularity_cohort_outcome"].extend(get_previous_feedback(db, d, details=True)["rows"])
+    for key, fields in specs.items():
+        file = dst / f"{key}.csv"
+        with file.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(fields)
+            writer.writerows([cell(row.get(k)) for k in fields] for row in ledgers[key])
+        yield {"file": file.name, "table": key, "rows": len(ledgers[key]), "status": "derived",
+               "date_column": "date", "columns": fields}
 
 
 def sanitize_plan(row, target, previous):
@@ -268,7 +301,7 @@ def main():
                                  "trading_dates": list(reversed(days))})
                 print(f"Export {start} through {args.date}: {len(days)} index trading sessions.")
                 for name, date_col in list(DATE_TABLES.items()) + [(n, None) for n in DIMENSIONS]:
-                    dst = tmp / f"{name}.csv"
+                    dst = tmp / ("popularity_sector_membership.csv" if name == "popularity_stock_sector_daily" else f"{name}.csv")
                     if name not in existing:
                         manifest["tables"].append({"table": name, "status": "missing_table", "rows": 0})
                         continue
@@ -293,16 +326,24 @@ def main():
                         # Do not write raw exception strings; they may include connection metadata.
                         manifest["tables"].append({"table": name, "status": "error", "error_type": type(exc).__name__})
                         print(f"  {name}: {type(exc).__name__}, skipped")
-                required = {"popularity_stock_daily", "popularity_archive", "app_config",
+                required = {"popularity_stock_daily", "popularity_archive", "popularity_stock_sector_daily", "app_config",
                             "stocks", "stock_daily_snapshots", "stock_day_facts", "stock_suspension_days",
-                            "sector_index_daily"}
+                            "sector_index_daily", "large_cap_market_daily", "large_cap_sync_batch", "cohort_outcome_quotes"}
                 if required <= existing:
                     dst = tmp / "popularity_summary_daily.csv"
                     try:
+                        from app.services.popularity_service import get_popularity_overview
+                        ordered_days = sorted(days)
                         with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
-                            manifest["tables"].append(export_popularity_summary(db, sorted(days), dst))
+                            analyses = {d: get_popularity_overview(db, as_of=d, include_stocks=False, allow_stale=False)
+                                        for d in ordered_days}
+                            stats = [export_popularity_summary(db, ordered_days, dst, analyses)]
+                            stats.extend(export_popularity_details(db, ordered_days, tmp, analyses))
+                        manifest["tables"].extend(stats)
                     except Exception as exc:
-                        dst.unlink(missing_ok=True)
+                        for filename in ("popularity_summary_daily.csv", "popularity_sector_daily.csv",
+                                         "popularity_cohort_outcome.csv"):
+                            (tmp / filename).unlink(missing_ok=True)
                         manifest["tables"].append({"table": "popularity_summary_daily", "status": "error",
                                                    "error_type": type(exc).__name__})
                 if args.include_plan and "recap_locked_versions" in existing and previous:

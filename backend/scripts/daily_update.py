@@ -2739,12 +2739,11 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
 
         if run_settled and target_date == current_data_day:
             try:
-                from app.services.popularity_service import has_complete_archive, quote_coverage, repair_popularity_quotes
+                from app.services.popularity_service import quote_coverage, repair_popularity_quotes
                 # 留给原有板块兜底最多四次；人气补行情一趟最多一次，先补本地。
                 budget = min(1, max(0, (_prompt_api.task_left() or 0) - (0 if skip_boards else 4)))
-                n = (repair_popularity_quotes(db, target_date, market_now=market_now if _market_probed else None,
-                                              max_requests=budget)
-                     if has_complete_archive(db, target_date) else 0)
+                n = repair_popularity_quotes(db, target_date, market_now=market_now if _market_probed else None,
+                                             max_requests=budget)
                 coverage = quote_coverage(db, target_date)
                 total = coverage["total"]
                 log.info(f"人气榜：{target_date} 补行情 {n} 只｜涨跌幅 {coverage['pct_change']}/{total}，"
