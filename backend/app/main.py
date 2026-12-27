@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import settings
 from .database import init_db
 from .routers import stocks, sectors, market_state, screening, admin, auth, watchlist, market_index, market_effects, turnover, weak_to_strong_radar, limit_up_radar, speculation_radar, leader_cycle, pre_trade_check, data_audit, sector_trend, large_cap, market_recap
+from .routers import popularity
 
 
 _scheduler = None  # 全局暴露，供 admin router 查询状态
@@ -80,6 +81,7 @@ app.include_router(watchlist.router, prefix=settings.API_PREFIX)
 app.include_router(market_index.router, prefix=settings.API_PREFIX)
 app.include_router(market_effects.router, prefix=settings.API_PREFIX)
 app.include_router(turnover.router, prefix=settings.API_PREFIX)
+app.include_router(popularity.router, prefix=settings.API_PREFIX)
 app.include_router(weak_to_strong_radar.router, prefix=settings.API_PREFIX)
 app.include_router(limit_up_radar.router, prefix=settings.API_PREFIX)
 app.include_router(speculation_radar.router, prefix=settings.API_PREFIX)

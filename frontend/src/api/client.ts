@@ -25,7 +25,7 @@ client.interceptors.response.use(
   (err) => {
     const msg = err.response?.data?.detail ?? err.message ?? 'Request failed'
     console.error('[API]', msg)
-    return Promise.reject(new Error(msg))
+    return Promise.reject(Object.assign(new Error(msg), { status: err.response?.status }))
   }
 )
 

@@ -2722,6 +2722,16 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
             db.rollback()
         log.lap("弱转强(状态刷新)")
 
+        if run_settled and target_date == current_data_day:
+            try:
+                from app.services.popularity_service import sync_popularity_on
+                n = sync_popularity_on(db, target_date)
+                log.info(f"人气榜：{target_date} 写入 {n} 只" if n else f"人气榜：{target_date} 已归档")
+            except Exception as e:
+                log.warning(f"人气榜同步失败（保留上次归档）: {e}")
+                db.rollback()
+            log.lap("人气榜")
+
         _pt = _prompt_api.task_status()
         if _pt and _pt["refused"]:
             api_warnings.append(f"选股 prompt 超出本次上限 {_pt['limit']} 次，{len(_pt['refused'])} 问没发出"

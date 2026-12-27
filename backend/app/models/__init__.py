@@ -7,6 +7,7 @@ from .market_index import IndexDailySnapshot, MarketBreadthDaily
 from .trade_journal import TradeJournal
 from .market_effect import MarketEffectDaily
 from .turnover_pool import TurnoverPoolDaily
+from .popularity import PopularityStockDaily
 
 __all__ = [
     "Stock",
@@ -20,4 +21,5 @@ __all__ = [
     "IndexDailySnapshot",
     "MarketEffectDaily",
     "TurnoverPoolDaily",
+    "PopularityStockDaily",
 ]

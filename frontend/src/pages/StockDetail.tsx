@@ -1,6 +1,7 @@
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { fetchStock, fetchStockSnapshots } from '@/api/stocks'
+import { fetchPopularityStock } from '@/api/popularity'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Progress } from '@/components/ui/progress'
@@ -21,6 +22,8 @@ import { format } from 'date-fns'
 import { cn } from '@/utils/cn'
 import { pct, pctColor } from '@/utils/format'
 
+const isNotFound = (error: Error | null) => error != null && 'status' in error && error.status === 404
+
 export default function StockDetail() {
   const { code } = useParams<{ code: string }>()
   const navigate = useNavigate()
@@ -28,19 +31,45 @@ export default function StockDetail() {
   const severeTargets = useSevereTargets()
   const life = useLifecycleStates()  // code → 生命周期状态（只有高标池的票有）
 
-  const { data: stock, isLoading: loadingStock } = useQuery({
+  const { data: stock, isLoading: loadingStock, error: stockError } = useQuery({
     queryKey: ['stock', code],
     queryFn: () => fetchStock(code!),
     enabled: !!code,
+    retry: (count, error) => !isNotFound(error) && count < 2,
+  })
+  const { data: popularity, isLoading: loadingPopularity } = useQuery({
+    queryKey: ['popularity-stock', code],
+    queryFn: () => fetchPopularityStock(code!),
+    enabled: !!code && isNotFound(stockError),
+    retry: false,
   })
 
   const { data: snapshots, isLoading: loadingSnaps } = useQuery({
     queryKey: ['stock-snapshots', code],
     queryFn: () => fetchStockSnapshots(code!, 30),
-    enabled: !!code,
+    enabled: !!stock,
   })
 
-  if (loadingStock) return <LoadingSpinner />
+  if (loadingStock || loadingPopularity) return <LoadingSpinner />
+  if (!stock && popularity) {
+    return (
+      <Card title={`${popularity.name} ${popularity.code}`} action={
+        <button className="text-text-muted hover:text-text-primary" onClick={() => navigate(-1)} aria-label="返回">
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+      }>
+        <p className="text-xs text-text-muted mb-2">{popularity.date} · 最近一次上榜</p>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <span>人气第 {popularity.rank} 名</span>
+          <span>{popularity.sector_name ?? '未分类'}</span>
+          <span className={pctColor(popularity.pct_change)}>{pct(popularity.pct_change)}</span>
+          <span>成交额 {popularity.amount == null ? '—' : `${(popularity.amount / 1e8).toFixed(1)}亿`}</span>
+          <span>换手率 {pct(popularity.turnover_rate)}</span>
+        </div>
+        <p className="text-xs text-text-muted mt-2">该股暂无强势池评分和日线快照。</p>
+      </Card>
+    )
+  }
   if (!stock) return <div className="text-text-muted text-sm p-8">未找到该股票</div>
 
   const latest = snapshots?.at(-1)

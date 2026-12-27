@@ -13,6 +13,7 @@ import SectorTrend from '@/pages/SectorTrend'
 import SectorEmotion from '@/pages/SectorEmotion'
 import LimitMovesAnalysis from '@/pages/LimitMovesAnalysis'
 import TurnoverOverview from '@/pages/TurnoverOverview'
+import PopularityOverview from '@/pages/PopularityOverview'
 import LargeCapOverview from '@/pages/LargeCapOverview'
 import MarketRecap from '@/pages/MarketRecap'
 import WeakToStrongRadar from '@/pages/WeakToStrongRadar'
@@ -76,6 +77,7 @@ export default function App() {
               <Route key={p} path={p} element={<Navigate to="/market-recap" replace />} />
             ))}
             <Route path="turnover" element={<TurnoverOverview />} />
+            <Route path="popularity" element={<PopularityOverview />} />
             <Route path="large-cap" element={<LargeCapOverview />} />
           </Route>
         </Route>

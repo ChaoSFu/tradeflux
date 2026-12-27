@@ -504,6 +504,32 @@ export interface TurnoverOverviewResponse {
   errors: string[]
 }
 
+export interface PopularityStock extends Omit<TurnoverStock, 'amount' | 'pct_change' | 'is_new'> {
+  amount: number | null
+  pct_change: number | null
+  is_new: boolean | null
+  sector_code: string | null
+  rank_change: number | null
+  appearances_5d: number | null
+}
+
+export interface PopularitySectorGroup extends Omit<TurnoverSectorGroup, 'avg_pct_change' | 'total_amount'> {
+  code: string
+  avg_pct_change: number | null
+  total_amount: number | null
+  sector_pct: number | null
+  popularity: number
+  popularity_rank: number
+  top50_count: number
+}
+
+export interface PopularityOverviewResponse {
+  date: string | null
+  history_days: number
+  stocks: PopularityStock[]
+  sector_groups: PopularitySectorGroup[]
+}
+
 // ─── 弱转强雷达 ───────────────────────────────────────────────────────────────
 
 export type W2SState = 'WATCH' | 'READY' | 'REPAIRING' | 'CONFIRMING' | 'BUYABLE' | 'WAIT' | 'BLOCK'

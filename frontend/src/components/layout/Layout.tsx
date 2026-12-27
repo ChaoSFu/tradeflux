@@ -18,6 +18,7 @@ const TITLES: Record<string, string> = {
   '/sector-ranking': '板块涨幅排名 Sector Ranking',
   '/limit-moves-analysis': '涨跌停分析 Limit Moves Analysis',
   '/large-cap': '大市值概览 Large Cap Monitor',
+  '/popularity': '人气股概览',
   '/weak-to-strong-radar': '弱转强雷达 Weak-to-Strong Radar',
   '/weak-to-strong-radar/guide': '实现说明 · 弱转强雷达',
 }

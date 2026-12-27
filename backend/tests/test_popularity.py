@@ -1,0 +1,111 @@
+from datetime import date
+
+import pytest
+
+from app.models.market_index import SectorIndexDaily
+from app.models.popularity import PopularityStockDaily
+from app.models.sector import Sector
+from app.models.stock import Stock
+from app.services import popularity_service as service
+from app.services.trading_calendar import _write_cache
+
+
+DAYS = [date(2026, 12, d) for d in (17, 18, 21, 22, 23, 24)]
+TODAY = DAYS[-1]
+
+
+@pytest.fixture(autouse=True)
+def setup_popularity(db):
+    PopularityStockDaily.__table__.create(db.get_bind())
+    _write_cache(db, DAYS)
+
+
+def upstream_rows():
+    return [{
+        "SECURITY_CODE": f"{rank:06d}",
+        "SECURITY_SHORT_NAME": f"股票{rank}",
+        "MARKET_SHORT_NAME": "SZ",
+        f"GUBA_TOP_REAL_TIME{{{TODAY}}}": str(rank),
+        f"CHG{{{TODAY}}}": "2.0",
+        f"TRADING_VOLUMES{{{TODAY}}}": "1.2亿",
+        f"TURNOVER_RATE{{{TODAY}}}": "0",
+        "CHG": "99.0",
+        "INDUSTRY": "电网设备",
+        "STYLE_CONCEPT": "【机器人概念】",
+    } for rank in range(200, 0, -1)]
+
+
+def test_sync_reuses_real_dated_ranks_and_local_sector_assignment(db, monkeypatch):
+    industry = Sector(code="BK0001", name="电网设备", is_watched=True)
+    concept = Sector(code="BK0002", name="机器人概念", is_watched=True)
+    db.add_all([industry, concept])
+    db.flush()
+    db.add(Stock(code="000001", name="股票1", primary_sector_id=industry.id))
+    db.commit()
+    calls = []
+
+    def search(keyword, **params):
+        calls.append((keyword, params))
+        return upstream_rows(), 200
+
+    monkeypatch.setattr(service.prompt_api, "search_all", search)
+    assert service.sync_popularity_on(db, TODAY) == 200
+    assert service.sync_popularity_on(db, TODAY) == 0
+    assert len(calls) == 1
+    first, second = db.query(PopularityStockDaily).order_by(PopularityStockDaily.rank).limit(2).all()
+    assert (first.rank, first.pct_change, first.amount, first.turnover_rate) == (1, 2.0, 120_000_000, 0)
+    assert first.sector_code == industry.code and second.sector_code == concept.code
+
+
+def test_wrong_date_or_incomplete_ranks_are_not_archived(db, monkeypatch):
+    rows = upstream_rows()
+    monkeypatch.setattr(service.prompt_api, "search_all", lambda *a, **kw: (rows, 200))
+    with pytest.raises(service.prompt_api.PromptError):
+        service.sync_popularity_on(db, DAYS[-2])
+    rows[0][f"GUBA_TOP_REAL_TIME{{{TODAY}}}"] = "199"
+    with pytest.raises(service.prompt_api.PromptError):
+        service.sync_popularity_on(db, TODAY)
+    assert db.query(PopularityStockDaily).count() == 0
+
+
+def add_stock(db, day, code, rank, pct=2.0, amount=10.0):
+    db.add(PopularityStockDaily(date=day, stock_code=code, stock_name=code, rank=rank,
+                                sector_code="BK0001", sector_name="机器人概念",
+                                amount=amount, pct_change=pct))
+
+
+def test_rank_feedback_and_sector_effect_use_the_correct_sessions(db):
+    add_stock(db, TODAY, "000001", 1)
+    add_stock(db, TODAY, "000002", 200, pct=-1.0)
+    add_stock(db, TODAY, "000003", 10, pct=None, amount=None)
+    add_stock(db, DAYS[-2], "000001", 11)
+    for day in DAYS[1:-2]:
+        add_stock(db, day, "000001", 3)
+    add_stock(db, DAYS[0], "000002", 3)
+    db.add(SectorIndexDaily(sector_code="BK0001", date=DAYS[-2], pct_change=8.0))
+    db.commit()
+
+    data = service.get_popularity_overview(db)
+    first, third, second = data["stocks"]
+    assert data["history_days"] == 5
+    assert (first["rank_change"], first["is_new"], first["appearances_5d"]) == (10, False, 5)
+    assert (second["rank_change"], second["is_new"], second["appearances_5d"]) == (None, True, 1)
+    assert third["pct_change"] is None
+    group = data["sector_groups"][0]
+    assert group["popularity"] == 200 + 191 + 1 and group["top50_count"] == 2
+    assert group["sector_pct"] is None
+    assert (group["avg_pct_change"], group["up_count"], group["flat_count"], group["down_count"]) == (0.5, 1, 0, 1)
+    db.add(SectorIndexDaily(sector_code="BK0001", date=TODAY, pct_change=0.0))
+    db.commit()
+    assert service.get_popularity_overview(db)["sector_groups"][0]["sector_pct"] == 0.0
+
+
+def test_missing_previous_archive_keeps_history_unknown(db):
+    add_stock(db, TODAY, "000001", 3)
+    add_stock(db, DAYS[-3], "000001", 5)
+    db.commit()
+    data = service.get_popularity_overview(db)
+    stock = data["stocks"][0]
+    assert data["history_days"] == 2
+    assert stock["rank_change"] is None and stock["is_new"] is None and stock["appearances_5d"] is None
+    assert service.get_popularity_stock(db, "000001")["rank"] == 3
