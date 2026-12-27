@@ -42,16 +42,13 @@ const NAV: NavEntry[] = [
     children: [
       { type: 'link', to: '/limit-moves-analysis', label: '涨跌停分析', icon: Flame },
       { type: 'link', to: '/strong',      label: '强势股概览', icon: LayoutDashboard },
-      // 弱转强的候选池就是从强势股/涨停股/成交额这三个池子来的，放它们中间，
-      // 顺序跟数据流一致：先看池子，再看池子里谁在转强
-      { type: 'link', to: '/weak-to-strong-radar', label: '弱转强雷达', icon: Crosshair },
-      { type: 'link', to: '/stocks',      label: '活跃股池',   icon: TrendingUp },
-      // 情绪板块：把上面这几个池子里的活跃股（强势 / 涨跌停）按板块分组看，所以放在这组里
-      { type: 'link', to: '/sector-emotion', label: '情绪板块', icon: Activity },
-      { type: 'link', to: '/turnover',    label: '成交额概览', icon: Coins },
       { type: 'link', to: '/popularity',  label: '人气股概览', icon: Flame },
+      { type: 'link', to: '/turnover',    label: '成交额概览', icon: Coins },
       { type: 'link', to: '/large-cap',   label: '大市值概览', icon: Landmark },
       { type: 'link', to: '/watchlist',   label: '重点监控',   icon: ShieldAlert },
+      { type: 'link', to: '/sector-emotion', label: '情绪板块', icon: Activity },
+      { type: 'link', to: '/stocks',      label: '活跃股池',   icon: TrendingUp },
+      { type: 'link', to: '/weak-to-strong-radar', label: '弱转强雷达', icon: Crosshair },
     ],
   },
   // 买入前的纪律对账：看完市场、下单之前
