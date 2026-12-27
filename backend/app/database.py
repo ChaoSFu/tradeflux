@@ -28,6 +28,7 @@ def get_db():
 
 def init_db():
     from .models import stock, sector, review, screening, regulatory, market_index, app_config, trade_journal, market_effect, weak_to_strong_radar, limit_up_detail, leader_cycle, pre_trade_check, large_cap, market_recap, stock_day_fact  # noqa: F401 - imports trigger table registration
+    from .models import popularity  # noqa: F401
     Base.metadata.create_all(bind=engine)
     _apply_schema_patches()
 

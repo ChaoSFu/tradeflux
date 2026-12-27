@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -10,6 +12,12 @@ router = APIRouter(prefix="/popularity", tags=["popularity"])
 @router.get("/overview")
 def popularity_overview(db: Session = Depends(get_db)):
     return get_popularity_overview(db)
+
+
+@router.get("/summary")
+def popularity_summary(as_of: date, db: Session = Depends(get_db)):
+    data = get_popularity_overview(db, as_of=as_of, include_stocks=False, allow_stale=False)
+    return {key: data.get(key) for key in ("date", "effects", "new_count", "exit_count", "close_confirmed")}
 
 
 @router.get("/stocks/{code}")

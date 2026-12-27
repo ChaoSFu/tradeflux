@@ -4,7 +4,7 @@ import { SectorTag, SectorRankTags, OverflowBadge } from '@/components/common/Se
 import type { SectorTagData } from '@/hooks/useSectorTags'
 import { cn } from '@/utils/cn'
 import { Sparkles, TrendingUp, TrendingDown, Minus, ChevronDown, ChevronUp, Star } from 'lucide-react'
-import type { PopularitySectorGroup, PopularityStock, TurnoverSectorGroup, TurnoverStock, Stock } from '@/types'
+import type { PopularitySectorGroup, PopularityStock, RankedStockMetrics, TurnoverSectorGroup, TurnoverStock } from '@/types'
 
 type RankedSectorGroup = TurnoverSectorGroup | PopularitySectorGroup
 type RankedStock = TurnoverStock | PopularityStock
@@ -35,7 +35,10 @@ export function sortTurnoverGroups<T extends RankedSectorGroup>(
       default: return group.avg_pct_change
     }
   }
-  return [...list].sort((a, b) => (value(b) ?? -Infinity) - (value(a) ?? -Infinity) || 0)
+  return [...list].sort((a, b) => {
+    const unclassified = Number('code' in a && a.code === 'unclassified') - Number('code' in b && b.code === 'unclassified')
+    return unclassified || (value(b) ?? -Infinity) - (value(a) ?? -Infinity) || 0
+  })
 }
 
 export function TurnoverSortControl<K extends PopularitySortKey = TurnoverSortKey>({
@@ -111,9 +114,11 @@ export function SectorRow({
 }) {
   const BiasIcon = BIAS_ICON[group.bias]
   const hasEffect = group.avg_pct_change != null
+  const sample = 'valid_count' in group ? group.valid_count : null
+  const weakSample = sample != null && (sample < 3 || sample < 0.8 * group.count)
   const indexPct = 'sector_pct' in group ? group.sector_pct : sectorPctToday ?? group.avg_pct_change
   const popularityTitle = 'popularity' in group
-    ? `板块人气第 ${group.popularity_rank} · ${group.popularity} 分 · 上榜 ${group.count} 只 · Top50 ${group.top50_count} 只。按上榜股 ∑(201 − 名次) 汇总`
+    ? `板块人气 ${group.popularity_rank == null ? '不排名' : '第 ' + group.popularity_rank} · ${group.popularity} 分 · 上榜 ${group.count} 只 · Top50 ${group.top50_count} 只 · 涨幅样本 ${group.valid_count}/${group.count}`
     : undefined
   return (
     <button
@@ -133,7 +138,7 @@ export function SectorRow({
         )}
       </div>
       <div className={cn('flex items-center gap-1 text-xs font-medium px-1.5 py-0.5 rounded shrink-0', BIAS_COLOR[group.bias])}>
-        <BiasIcon className="w-3 h-3" /> {hasEffect ? BIAS_LABEL[group.bias] : '无行情'}
+        <BiasIcon className="w-3 h-3" /> {!hasEffect ? '无行情' : weakSample ? `样本 ${sample}/${group.count}` : BIAS_LABEL[group.bias]}
       </div>
       <div className="flex-1 min-w-[60px]">
         <UpDownBar up={group.up_count} flat={group.flat_count} down={group.down_count} />
@@ -184,22 +189,22 @@ type TurnoverStockSortKey =
   | 'leader_score' | 'risk_score' | 'amount' | 'pct_change' | 'turnover_rate'
   | 'rank' | 'rank_change' | 'appearances_5d'
 
-function sortValueFor(s: RankedStock, full: Stock | undefined, key: TurnoverStockSortKey): number | null {
+function sortValueFor(s: RankedStock, full: RankedStockMetrics | undefined, key: TurnoverStockSortKey): number | null {
   switch (key) {
     case 'rank': return s.rank
     case 'rank_change': return 'rank_change' in s ? s.rank_change : null
     case 'appearances_5d': return 'appearances_5d' in s ? s.appearances_5d : null
     case 'amount': return s.amount
     case 'pct_change': return s.pct_change
-    case 'turnover_rate': return s.turnover_rate ?? -Infinity
-    case 'today_board_count': return full?.today_board_count ?? -Infinity
-    case 'limit_up_days_10d': return full?.limit_up_days_10d ?? -Infinity
-    case 'limit_up_days_20d': return full?.limit_up_days_20d ?? -Infinity
-    case 'pct_change_10d': return full?.pct_change_10d ?? -Infinity
-    case 'pct_change_20d': return full?.pct_change_20d ?? -Infinity
-    case 'pct_change_60d': return full?.pct_change_60d ?? -Infinity
-    case 'leader_score': return full?.leader_score ?? -Infinity
-    case 'risk_score': return full?.risk_score ?? -Infinity
+    case 'turnover_rate': return s.turnover_rate ?? null
+    case 'today_board_count': return full?.today_board_count ?? null
+    case 'limit_up_days_10d': return full?.limit_up_days_10d ?? null
+    case 'limit_up_days_20d': return full?.limit_up_days_20d ?? null
+    case 'pct_change_10d': return full?.pct_change_10d ?? null
+    case 'pct_change_20d': return full?.pct_change_20d ?? null
+    case 'pct_change_60d': return full?.pct_change_60d ?? null
+    case 'leader_score': return full?.leader_score ?? null
+    case 'risk_score': return full?.risk_score ?? null
   }
 }
 
@@ -239,7 +244,7 @@ export function StockDetailTable({
   stocks, stockByCode, showSector, showPopularity, onClickStock,
 }: {
   stocks: RankedStock[]
-  stockByCode: Map<string, Stock>
+  stockByCode: ReadonlyMap<string, RankedStockMetrics>
   showSector?: boolean
   showPopularity?: boolean
   onClickStock: (code: string) => void
@@ -345,14 +350,14 @@ export function StockDetailTable({
                 <td className="px-2 py-2 font-mono text-right">{pctOrDash(full?.pct_change_20d)}</td>
                 <td className="px-2 py-2 font-mono text-right">{pctOrDash(full?.pct_change_60d)}</td>
                 <td className="px-2 py-2 font-mono text-right">
-                  {full ? <span className="text-text-secondary">{full.leader_score.toFixed(0)}</span> : <span className="text-text-muted/50">—</span>}
+                  {numOrDash(full?.leader_score == null ? null : Math.round(full.leader_score))}
                 </td>
                 <td className="px-2 py-2 font-mono text-right">
-                  {full ? <span className={cn(full.risk_score >= 50 ? 'text-down' : 'text-text-secondary')}>{full.risk_score.toFixed(0)}</span> : <span className="text-text-muted/50">—</span>}
+                  {full?.risk_score != null ? <span className={cn(full.risk_score >= 50 ? 'text-down' : 'text-text-secondary')}>{full.risk_score.toFixed(0)}</span> : <span className="text-text-muted/50">—</span>}
                 </td>
                 <td className="px-2 py-2 text-right font-mono">{yi(s.amount)}</td>
                 <td className="px-3 py-2 text-right font-mono">
-                  <span className={cn('font-bold', pctColor(s.pct_change))}>{pctSign(s.pct_change)}</span>
+                  <span className={cn('font-bold', pctColor(s.pct_change))}>{'suspended' in s && s.suspended ? '停牌' : pctSign(s.pct_change)}</span>
                 </td>
                 <td className="px-3 py-2 text-right font-mono text-text-secondary">
                   {s.turnover_rate != null ? `${s.turnover_rate.toFixed(2)}%` : '—'}
@@ -377,7 +382,7 @@ export function SectorDetailPanel({
   group: RankedSectorGroup
   stocks: RankedStock[]
   tagData?: SectorTagData
-  stockByCode: Map<string, Stock>
+  stockByCode: ReadonlyMap<string, RankedStockMetrics>
   onClose: () => void
   onClickStock: (code: string) => void
 }) {

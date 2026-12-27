@@ -2516,6 +2516,21 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
             db.rollback()
         log.lap("大盘趋势(指数+宽度)")
 
+        # 人气榜优先于可选的收尾补数；核心候选池及当日K线此时已完成。
+        if run_settled and target_date == current_data_day:
+            try:
+                from app.services.popularity_service import has_complete_archive, sync_popularity_on
+                if not has_complete_archive(db, target_date) and (_prompt_api.task_left() or 0) < 2:
+                    raise PromptError("不足两页请求预算，未发榜单请求")
+                n = sync_popularity_on(db, target_date, market_now=market_now if _market_probed else None)
+                log.info(f"人气榜：{target_date} 新归档 {n} 只")
+            except Exception as e:
+                msg = f"人气榜 {target_date} 未更新（保留有效归档）：{e}"
+                api_warnings.append(msg)
+                log.warning(msg)
+                db.rollback()
+            log.lap("人气榜归档")
+
         # ── 成交额概览数据同步（独立步骤，失败不影响主流程）────────────────
         # 每天存一份成交额前列快照，供成交额概览页面按板块聚合赚钱效应、
         # 跟前一天名单对比标「新进」股票；靠自愈懒同步无法保证每天都有存档
@@ -2724,16 +2739,20 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
 
         if run_settled and target_date == current_data_day:
             try:
-                from app.services.popularity_service import quote_coverage, sync_popularity_on
-                n = sync_popularity_on(db, target_date, market_now=market_now if _market_probed else None)
+                from app.services.popularity_service import has_complete_archive, quote_coverage, repair_popularity_quotes
+                # 留给原有板块兜底最多四次；人气补行情一趟最多一次，先补本地。
+                budget = min(1, max(0, (_prompt_api.task_left() or 0) - (0 if skip_boards else 4)))
+                n = (repair_popularity_quotes(db, target_date, market_now=market_now if _market_probed else None,
+                                              max_requests=budget)
+                     if has_complete_archive(db, target_date) else 0)
                 coverage = quote_coverage(db, target_date)
                 total = coverage["total"]
-                log.info(f"人气榜：{target_date} 新归档 {n} 只｜涨跌幅 {coverage['pct_change']}/{total}，"
+                log.info(f"人气榜：{target_date} 补行情 {n} 只｜涨跌幅 {coverage['pct_change']}/{total}，"
                          f"成交额 {coverage['amount']}/{total}，换手率 {coverage['turnover_rate']}/{total}")
             except Exception as e:
-                log.warning(f"人气榜同步失败（保留上次归档）: {e}")
+                log.warning(f"人气榜补行情失败（不改榜单）: {e}")
                 db.rollback()
-            log.lap("人气榜")
+            log.lap("人气行情覆盖")
 
         _pt = _prompt_api.task_status()
         if _pt and _pt["refused"]:

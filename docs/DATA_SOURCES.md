@@ -177,6 +177,13 @@ GET https://datacenter.eastmoney.com/securities/api/data/v1/get
 
 ### 1.8 东财：条件选股（候选池召回的根）
 
+人气前 200 榜单同样走条件选股：正常两页，必须验证股票代码唯一、名次覆盖 1–200、排名字段属于目标日，
+通过后原子替换残缺快照。完整榜重复日更时不再请求榜单。日更先保障核心候选池和当日 K 线，
+再归档人气榜；尾段行情修复先读结算快照及 StockDayFact（成交额从亿元转元），有剩余预算才加最多一批。
+页面、数据体检与复盘导出均只读本地。历史补榜可运行 `.venv/bin/python -m scripts.backfill_popularity --date YYYY-MM-DD`；
+历史补榜不套用当前板块关系，也不把未确认的采集时点标作收盘。昨榜反馈只认前一完整交易日的固定样本，
+暂无本地同日结算行情的样本保留为未知。
+
 ```
 GET https://np-tjxg-g.eastmoney.com/api/smart-tag/stock/v3/pw/search-code
 ```

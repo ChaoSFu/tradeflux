@@ -495,6 +495,38 @@ def _check_sector_index(ctx: AuditContext, chk: Check) -> dict:
     return _res(chk, OK, f"{len(secs)} 个关注板块历史齐全{note}", **data)
 
 
+def _check_popularity(ctx: AuditContext, chk: Check) -> dict:
+    from ..models.popularity import PopularityStockDaily
+    from .popularity_service import complete_rows, get_popularity_overview
+
+    sessions = ctx.window[-20:]
+    if not sessions:
+        return _res(chk, WARN, "无可确认的交易日")
+    first = ctx.db.query(func.min(PopularityStockDaily.date)).scalar()
+    relevant = [d for d in sessions if d == ctx.through or (first is not None and d >= first)]
+    rows = ctx.db.query(PopularityStockDaily.date, PopularityStockDaily.rank,
+                        PopularityStockDaily.stock_code).filter(PopularityStockDaily.date.in_(relevant))
+    grouped: dict = {}
+    for row in rows:
+        grouped.setdefault(row.date, []).append(row)
+    holes = [d for d in relevant if not complete_rows(grouped.get(d, []))]
+    action = {"kind": "none", "label": "按交易日回填人气榜",
+              "note": "在服务器 backend 运行 .venv/bin/python -m scripts.backfill_popularity --date YYYY-MM-DD，"
+                      "仅接受该日榜单；遇到冷却请等待，不要连续重试。"}
+    if holes:
+        return _res(chk, GAP, f"{len(holes)} 个交易日缺完整人气榜", fix=action, missing_dates=_iso(holes))
+    data = get_popularity_overview(ctx.db, as_of=ctx.through, include_stocks=False)
+    cover = data["quote_coverage"]
+    previous = data["effects"]["previous"]
+    feedback = f"昨榜反馈 {previous['valid']}/{previous['total']}" if previous else "昨榜反馈未知"
+    desc = (f"榜单完整 {cover['total']} 只；涨幅 {cover['pct_change']}/{cover['total']}、"
+            f"成交额 {cover['amount']}/{cover['total']}、换手率 {cover['turnover_rate']}/{cover['total']}；{feedback}")
+    enough = previous and previous["valid"] >= 0.8 * previous["total"]
+    if not enough or any(cover[k] < cover["total"] for k in ("pct_change", "amount", "turnover_rate")):
+        return _res(chk, WARN, desc, fix=action)
+    return _res(chk, OK, desc)
+
+
 def _check_suspension_rows(ctx: AuditContext, chk: Check) -> dict:
     from .suspension_service import zero_volume_rows
     rows = zero_volume_rows(ctx.db)
@@ -549,6 +581,8 @@ CHECKS: List[Check] = [
           "名单每次整表重建，只有当天拍下的快照能留下时间序列", _same_day(RegulatoryStatusDaily.date)),
     Check("turnover_pool", "成交额前列存档", "turnover_pool_daily",
           "东财只给当天的成交额前列名单", _same_day(TurnoverPoolDaily.date)),
+    Check("popularity", "人气榜归档", "popularity_stock_daily",
+          "盘后同步完整前200；历史日期须由东财返回的排名字段确认", _check_popularity),
     Check("sector_daily_snapshot", "板块日快照（弱转强）", "sector_daily_snapshots",
           "拍的是当天的板块字段，过了当天就变了", _same_day(SectorDailySnapshot.date)),
 ]

@@ -38,6 +38,8 @@ DATE_TABLES = {
     "market_popular_core_daily": "trade_date",
     "leader_activation_events": "trade_date",
     "turnover_pool_daily": "date",
+    "popularity_stock_daily": "date",
+    "popularity_archive": "date",
     "stock_day_facts": "trade_date",
     "large_cap_market_daily": "trade_date",
     "large_cap_sync_batch": "trade_date",
@@ -57,6 +59,7 @@ SCOPE_NOTES = [
     "large_cap_market_daily: since 2026-11-25 mainly market-cap >=300 yi CNY; use large_cap_sync_batch.universe_floor_yi for actual scope and batch status.",
     "market_breadth_daily: breadth aggregates include SH/SZ/BJ, deal_amount is SH/SZ; deal_amount_hsj includes BJ. Official amount may be delayed.",
     "Current dimension files are not historical snapshots; stock_sector_relations does not retain point-in-time membership.",
+    "popularity_stock_daily: Eastmoney rank 1–200; amount in CNY, NULL means unknown. popularity_archive records capture provenance for new archives.",
     "Limit-up/broken-board details may be incomplete or intraday; inspect refreshed_at/source_trade_date, absence does NOT imply zero events.",
     "A full-market daily-K parquet archive may be stale; recent dump is at most about 10 trading sessions. Files remain separate; deduplicate by thscode/date_ms.",
     "Unadjusted price/volume can be affected by corporate actions. Do not infer exact previous close, adjusted returns or limit prices when missing.",
@@ -113,6 +116,27 @@ def export_sql(conn, table, stmt, dst, date_col, target):
             "max_date": ds[-1] if ds else None,
             "target_rows": per_date.get(target.isoformat(), 0) if date_col else None,
             "rows_by_date": dict(sorted(per_date.items())), "columns": keys}
+
+
+def export_popularity_summary(db, days, dst):
+    """复用页面口径，但缺失日期绝不拿旧榜代替；只读、不发外部请求。"""
+    from app.services.popularity_service import get_popularity_overview
+
+    fields = ["date", "cohort", "sample_date", "status", "total", "valid", "suspended",
+              "up", "flat", "down", "avg", "median", "up_pct", "new_count", "exit_count", "close_confirmed"]
+    with dst.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        for d in days:
+            day = get_popularity_overview(db, as_of=d, include_stocks=False, allow_stale=False)
+            for cohort in ("top200", "top50", "top20", "previous"):
+                result = day.get("effects", {}).get(cohort)
+                writer.writerow({"date": d, "cohort": cohort, "status": "ok" if result else "missing_archive",
+                                 "sample_date": (day.get("previous_date") if cohort == "previous" else d),
+                                 "new_count": day.get("new_count"), "exit_count": day.get("exit_count"),
+                                 "close_confirmed": day.get("close_confirmed"), **(result or {})})
+    return {"table": "popularity_summary_daily", "file": dst.name, "rows": len(days) * 4,
+            "status": "derived", "date_column": "date", "columns": fields}
 
 
 def sanitize_plan(row, target, previous):
@@ -205,6 +229,7 @@ def main():
         ap.error("Run this script from TradeFlux/backend (where app/config.py and .env are).")
     sys.path.insert(0, str(root))
     from sqlalchemy import create_engine, inspect, MetaData, Table, select, or_, text
+    from sqlalchemy.orm import Session
     from app.config import settings
 
     engine = create_engine(settings.DATABASE_URL, echo=False, pool_pre_ping=True)
@@ -268,6 +293,18 @@ def main():
                         # Do not write raw exception strings; they may include connection metadata.
                         manifest["tables"].append({"table": name, "status": "error", "error_type": type(exc).__name__})
                         print(f"  {name}: {type(exc).__name__}, skipped")
+                required = {"popularity_stock_daily", "popularity_archive", "app_config",
+                            "stocks", "stock_daily_snapshots", "stock_day_facts", "stock_suspension_days",
+                            "sector_index_daily"}
+                if required <= existing:
+                    dst = tmp / "popularity_summary_daily.csv"
+                    try:
+                        with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
+                            manifest["tables"].append(export_popularity_summary(db, sorted(days), dst))
+                    except Exception as exc:
+                        dst.unlink(missing_ok=True)
+                        manifest["tables"].append({"table": "popularity_summary_daily", "status": "error",
+                                                   "error_type": type(exc).__name__})
                 if args.include_plan and "recap_locked_versions" in existing and previous:
                     try:
                         with conn.begin_nested():

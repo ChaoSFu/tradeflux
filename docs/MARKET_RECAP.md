@@ -135,6 +135,22 @@ Postgres 事务会回滚，不连累后面的模块）。
 
 「涨停次日均」一律带样本数：是次日**收盘**涨跌幅的平均，不是次日开盘能买到的收益，样本只来自已跟踪股票。
 
+### 东方财富人气榜：复盘摘要和数据导出
+
+人气股概览的东财 Top200 是另一份固定样本，不替代复盘核心池。盘后研究按所选日展示人气摘要；
+该日缺榜时不引用其他日期。导出包加入 `popularity_stock_daily.csv`（原始排名和行情）、
+`popularity_archive.csv`（新归档的采集时间、来源和收盘确认）、`popularity_summary_daily.csv`
+（Top200/50/20 及昨榜反馈、样本覆盖、新进/退出数）。前日无完整榜或导出日缺榜时保留空值和状态。
+均涨幅、上涨率只使用有效涨幅，停牌与未知不算平盘。
+
+在生产服务器的 `backend` 目录，填入需要复盘的实际收盘交易日：
+
+```bash
+.venv/bin/python export_tradeflux_market_recap.py --date YYYY-MM-DD --sessions 20 --skip-parquet
+```
+
+默认不请求外部接口；不带 `--skip-parquet` 可同时带上已有本地日 K 分片。
+
 ### 活跃事件（`GET /market-recap/leader-activations?date=`）
 
 今日涨停、再次涨停（昨天没涨停且之前 60 日最高 ≥2 板）、连板延续、断板、修复启动 / 确认 / 失败

@@ -7,6 +7,8 @@ import {
   type Plan, type RecapDay, type RecapDraft,
 } from '@/api/marketRecap'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
+import { fetchPopularitySummary } from '@/api/popularity'
+import { pctColor, pctSign } from '@/components/common/RankedSectorEffect'
 import { CorePanel, addSectorPick } from '@/components/marketRecap/CorePanel'
 import { MarketPanel } from '@/components/marketRecap/MarketPanel'
 import { PlanPanel, ScenarioPanel, emptyPlan } from '@/components/marketRecap/PlanPanel'
@@ -24,6 +26,36 @@ const NAV = [['market', '市场判断'], ['cores', '人气核心'], ['core', '�
 const MODES = [['research', '盘后研究'], ['prepare', '次日准备'], ['live', '盘中跟踪'], ['verify', '结果验证']] as const
 type Mode = typeof MODES[number][0]
 const isMode = (v: string | null): v is Mode => MODES.some(([m]) => m === v)
+
+function PopularityRecap({ date }: { date: string }) {
+  const { data, isError, isLoading } = useQuery({
+    queryKey: ['popularity-summary', date],
+    queryFn: () => fetchPopularitySummary(date),
+  })
+  const labels = [['top200', 'Top200'], ['top50', 'Top50'], ['top20', 'Top20'], ['previous', '昨榜反馈']] as const
+  return (
+    <div className="mt-2 rounded border border-bg-border/50 px-3 py-2 text-xs">
+      <p className="mb-1 text-text-secondary">东财人气股 · {date}
+        {data?.new_count != null && <span className="ml-2 text-text-muted">新进 {data.new_count} / 退出 {data.exit_count}</span>}
+      </p>
+      {!data?.effects ? <p className="text-text-muted">
+        {isLoading ? '读取归档…' : isError ? '人气统计读取失败' : '无完整榜单，不使用其他日期代替'}
+      </p> : (
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {labels.map(([key, label]) => {
+            const s = data.effects?.[key]
+            return <span key={key} className="text-text-muted">
+              {label}：{s && s.valid > 0 ? <>
+                <span className={pctColor(s.avg)}>{pctSign(s.avg)}</span> · 上涨 {s.up_pct}% ·
+                <span className={s.valid < 0.8 * s.total ? 'text-warn' : undefined}> 样本 {s.valid}/{s.total}</span>
+              </> : '未知'}
+            </span>
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
 
 /** 工作日 09:15–15:00（上海时间）打开页面，默认进盘中跟踪。只是默认，是不是交易日以后端的行情时间为准 */
 function defaultMode(): Mode {
@@ -292,6 +324,7 @@ export default function MarketRecap() {
           )}
           <Section id="market" step="①" title={`市场状态 · ${date}`} right={<span className="text-[11px] text-text-muted">系统给事实，姿态由你判断</span>}>
             <MarketPanel ctx={c} draft={draft} set={set} readOnly={false} />
+            {date && <PopularityRecap date={date} />}
           </Section>
           <Section id="cores" step="②" title="市场人气核心池" right={<span className="text-[11px] text-text-muted">多入口召回，不打分；从这里挑 5~8 只观察、3~5 只深入</span>}>
             <CorePoolPanel date={date} onResearch={research} onPoolChanged={refreshDay} />

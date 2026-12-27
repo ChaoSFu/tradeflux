@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Date, Float, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, Integer, String, UniqueConstraint
 
 from ..database import Base
 
@@ -23,3 +23,14 @@ class PopularityStockDaily(Base):
     turnover_rate = Column(Float)
     sector_code = Column(String(20))
     sector_name = Column(String(100))
+
+
+class PopularityArchive(Base):
+    """只登记成功归档的来源；存量日未经复核没有这条元数据。"""
+
+    __tablename__ = "popularity_archive"
+
+    date = Column(Date, primary_key=True)
+    captured_at = Column(DateTime(timezone=True), nullable=False)
+    close_confirmed = Column(Boolean, nullable=False)
+    source = Column(String(32), nullable=False)
