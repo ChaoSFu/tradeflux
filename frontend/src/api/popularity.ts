@@ -4,7 +4,7 @@ import type { PopularityOverviewResponse, PopularityStock } from '@/types'
 export const fetchPopularityOverview = () =>
   client.get<PopularityOverviewResponse>('/popularity/overview').then((r) => r.data)
 
-type PopularitySummary = Pick<PopularityOverviewResponse, 'date' | 'effects' | 'new_count' | 'exit_count' | 'close_confirmed' | 'target_feedback' | 'core_premium'>
+type PopularitySummary = Pick<PopularityOverviewResponse, 'date' | 'effects' | 'new_count' | 'exit_count' | 'close_confirmed' | 'target_feedback' | 'core_premium' | 'sector_moves'>
 
 export const fetchPopularitySummary = (asOf: string) =>
   client.get<PopularitySummary>('/popularity/summary', { params: { as_of: asOf } }).then((r) => r.data)

@@ -156,6 +156,10 @@ V3 另导出 `popularity_sector_membership.csv`（当日匹配和未匹配记录
 （昨榜成员固定样本及今日涨幅、来源、停牌/缺失状态）。当日榜缺失时仍可导出昨榜反馈；
 今日是否还在榜保持未知。概念存在多重归属，板块只数与金额不能横向相加。
 
+V4 新增 `popularity_effective_stocks.csv`，与页面共用有效行情解析，按字段标注来源，成交额为元。
+原始榜单仍单独保留。摘要区分 `ok`、`partial`、`no_valid_quotes` 和 `missing_archive`；
+确认退出的板块只在复盘和导出中补充，不混入当日页面列表。局部迁移只显示观测差异，不充作确认结论。
+
 ### 活跃事件（`GET /market-recap/leader-activations?date=`）
 
 今日涨停、再次涨停（昨天没涨停且之前 60 日最高 ≥2 板）、连板延续、断板、修复启动 / 确认 / 失败

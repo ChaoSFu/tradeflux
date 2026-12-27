@@ -249,7 +249,7 @@ const MAX_VISIBLE_SECTORS = 4
  *  仅用 showSector 控制是否多展示一列板块归属——同强势股概览/活跃股池，展示该股票
  *  全部所属板块（Stock.sectors），而非成交额概览自己的单一板块归属字段。 */
 export function StockDetailTable({
-  stocks, stockByCode, showSector, showPopularity, onClickStock, coreLabels,
+  stocks, stockByCode, showSector, showPopularity, onClickStock, coreLabels, coreStrength,
 }: {
   stocks: RankedStock[]
   stockByCode: ReadonlyMap<string, RankedStockMetrics>
@@ -257,6 +257,7 @@ export function StockDetailTable({
   showPopularity?: boolean
   onClickStock: (code: string) => void
   coreLabels?: Record<string, string[]>
+  coreStrength?: Record<string, Partial<Record<5 | 10, number>>>
 }) {
   const [sortKey, setSortKey] = useState<TurnoverStockSortKey | null>(showPopularity ? 'rank' : null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(showPopularity ? 'asc' : 'desc')
@@ -325,6 +326,10 @@ export function StockDetailTable({
                       </Badge>
                     )}
                     {coreLabels?.[s.code]?.map(label => <Badge key={label} variant="accent">{label}</Badge>)}
+                    {coreStrength?.[s.code] && <span className="text-[10px] text-text-muted" title="个股与板块同窗日收益复合后相减">
+                      {([5, 10] as const).filter(n => coreStrength[s.code][n] != null)
+                        .map(n => `${n}日相对板块 ${coreStrength[s.code][n]}pp`).join(' · ')}
+                    </span>}
                   </div>
                 </td>
                 {showSector && (
@@ -465,15 +470,26 @@ export function SectorDetailPanel({
             <p>Top20 {group.top20_count} · Top50 {group.top50_count} · 有效涨幅 {group.valid_count}/{group.count}
               {group.index_code == null && ' · 概念名称未匹配板块代码'}
             </p>
-            <p>{group.migration
-              ? `较前日：人气权重 ${group.migration.weight_change} · 上榜数变化 ${group.migration.count_change} · 真新进 ${group.migration.entered} · 真退榜 ${group.migration.exited}`
-              : '前日归属或覆盖不可比，人气迁移未知'}</p>
+            {group.migration && group.migration.status !== 'unavailable' ? <>
+              <p className={group.migration.status === 'partial' ? 'text-warn' : undefined}>
+                {group.migration.status === 'partial' ? '部分可比（仅已观测变化）' : '已确认'}
+                {group.migration.lifecycle === 'emerging' && ' · 新出现板块'}
+                {' · 归类 前日 '}{group.migration.coverage_previous}/200 → 当日 {group.migration.coverage_today}/200
+              </p>
+              <p>较前日：人气权重 {group.migration.weight_change} · 上榜数变化 {group.migration.count_change}
+                {' · 真新进 '}{group.migration.entered} · 真退榜 {group.migration.exited}
+                {' · 归属新增 '}{group.migration.membership_added} · 移除 {group.migration.membership_removed}
+                {!!group.migration.membership_unknown && ` · 归属未知 ${group.migration.membership_unknown}`}
+              </p>
+            </> : <p>{group.migration?.reason === 'identity_changed'
+              ? '名称或板块代码变动，不作迁移比较' : '前日归属或覆盖不可比，人气迁移未知'}</p>}
             <p>近五日快照（名次/权重/只数；归类未满标 *）：{group.trend.map(t =>
               `${t.date.slice(5)} ${t.rank == null ? '—' : `#${t.rank}/${t.weight}/${t.count}${t.classified !== 200 ? '*' : ''}`}`).join(' · ')}</p>
           </div>
         )}
         <StockDetailTable stocks={stocks} stockByCode={stockByCode} showSector showPopularity={isPopularity}
-          coreLabels={'core_labels' in group ? group.core_labels : undefined} onClickStock={onClickStock} />
+          coreLabels={'core_labels' in group ? group.core_labels : undefined}
+          coreStrength={'core_strength' in group ? group.core_strength : undefined} onClickStock={onClickStock} />
       </div>
     </div>
   )

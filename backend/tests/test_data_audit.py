@@ -83,7 +83,7 @@ class Test截止日与窗口:
         assert len(ctx.window) == svc.WINDOW_DAYS and ctx.window[-1] == TODAY
 
     def test_没有日历就如实标warn(self, db, monkeypatch):
-        monkeypatch.setattr(svc, "get_trading_days", lambda db: None)
+        monkeypatch.setattr(svc, "get_trading_days", lambda db, *, cached_only: None if cached_only else pytest.fail("体检不能请求交易日历"))
         c = svc.run_check(db, "calendar", now=AFTER_CLOSE)
         assert c["status"] == svc.WARN and "查不出来" in c["summary"]
 

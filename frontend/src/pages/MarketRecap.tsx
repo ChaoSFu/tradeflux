@@ -33,6 +33,8 @@ function PopularityRecap({ date }: { date: string }) {
     queryFn: () => fetchPopularitySummary(date),
   })
   const labels = [['top200', 'Top200'], ['top50', 'Top50'], ['top20', 'Top20'], ['previous', '昨榜反馈']] as const
+  const moves = data?.sector_moves?.concept
+  const moveLabels = [['emerging', '新出现'], ['rising', '权重上升'], ['falling', '权重下降'], ['gone', '已无上榜股']] as const
   return (
     <div className="mt-2 rounded border border-bg-border/50 px-3 py-2 text-xs">
       <p className="mb-1 text-text-secondary">东财人气股 · {date}
@@ -52,6 +54,10 @@ function PopularityRecap({ date }: { date: string }) {
           {data.core_premium != null && <span className="text-text-muted">核心人气溢价 {data.core_premium.toFixed(2)} 个百分点</span>}
         </div>
       )}
+      {moves && moveLabels.some(([key]) => moves[key].length) && <p className="mt-1 text-text-muted">
+        已确认的概念迁移：{moveLabels.filter(([key]) => moves[key].length)
+          .map(([key, label]) => `${label} ${moves[key].map(m => m.name).join('、')}`).join(' · ')}
+      </p>}
     </div>
   )
 }

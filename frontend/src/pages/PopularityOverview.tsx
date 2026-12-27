@@ -21,11 +21,14 @@ export default function PopularityOverview() {
   const [sortKey, setSortKey] = useState<PopularitySortKey>('popularity')
   const [expandedSector, setExpandedSector] = useState<string | null>(null)
   const [modeSelection, setMode] = useState<'concept' | 'primary' | null>(null)
+  const [watchedOnly, setWatchedOnly] = useState(true)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<typeof FILTERS[number]>('全部')
   const mode = modeSelection ?? (data?.sector_views?.concept.classified ? 'concept' : 'primary')
   const view = data?.sector_views?.[mode]
-  const groups = useMemo(() => sortTurnoverGroups(view?.groups ?? [], sortKey), [view, sortKey])
+  const watched = view?.groups.some(g => g.is_watched) ?? false
+  const groups = useMemo(() => sortTurnoverGroups((view?.groups ?? []).filter(
+    g => !watchedOnly || g.is_watched || g.code === 'unclassified'), sortKey), [view, sortKey, watchedOnly])
   const stocksByCode = useMemo(() => new Map((data?.stocks ?? []).map(s => [s.code, s])), [data])
   const stockByCode = useMemo(() => new Map((data?.stocks ?? []).map((s) => [s.code, s.metrics])), [data])
   const onClickStock = (code: string) => navigate(`/stocks/${code}`)
@@ -41,8 +44,8 @@ export default function PopularityOverview() {
   const coverage = data.quote_coverage
   const feedback = data.target_feedback
   const effects = [
-    ['当日 Top200', data.effects?.top200], ['当日 Top50', data.effects?.top50],
-    ['昨榜固定样本反馈', feedback?.effect],
+    ['Top200', data.effects?.top200, data.date], ['Top50', data.effects?.top50, data.date],
+    ['Top20', data.effects?.top20, data.date], ['昨榜固定样本反馈', feedback?.effect, feedback?.date],
   ] as const
   const visible = data.stocks.filter((s) => {
     const q = search.trim()
@@ -80,10 +83,13 @@ export default function PopularityOverview() {
       <Card title="人气股赚钱效应">
         <p className="mb-2 text-xs text-text-muted">Top 梯队取归档日 {data.date ?? '—'}。昨榜反馈取 {feedback?.date ?? '未确认日期'} 的行情，
           固定跟踪 {feedback?.sample_date ?? '上一交易日'} 完整名单；停牌和缺失不算平盘。</p>
+        {data.core_premium != null && <p className="mb-2 text-xs text-text-secondary">
+          核心人气溢价（Top20 − Top200） {data.core_premium > 0 ? '+' : ''}{data.core_premium.toFixed(2)} 个百分点
+        </p>}
         <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-          {effects.map(([label, stat]) => (
+          {effects.map(([label, stat, date]) => (
             <div key={label} className="space-y-1 rounded border border-bg-border px-3 py-2">
-              <p className="text-xs font-medium">{label}</p>
+              <p className="text-xs font-medium">{label}<span className="ml-2 text-text-muted">{date ?? '—'}</span></p>
               {!stat ? <p className="text-xs text-text-muted">无对应完整榜单，统计未知</p> : <>
                 <p className="text-xs font-mono">
                   均值 <span className={pctColor(stat.avg)}>{pctSign(stat.avg)}</span>
@@ -112,6 +118,11 @@ export default function PopularityOverview() {
             onClick={() => { setMode(key); setExpandedSector(null) }}>
             {key === 'concept' ? '概念题材' : '主板块'}
           </button>)}
+          {([true, false] as const).map(only => <button key={String(only)} type="button" aria-pressed={watchedOnly === only}
+            className={`rounded px-1.5 text-xs ${watchedOnly === only ? 'bg-accent/15 text-accent' : 'text-text-muted'}`}
+            onClick={() => { setWatchedOnly(only); setExpandedSector(null) }}>
+            {only ? '已关注' : '全部板块'}
+          </button>)}
           <TurnoverSortControl value={sortKey} onChange={setSortKey} options={POPULARITY_SORTS} />
         </div>}
       >
@@ -121,6 +132,9 @@ export default function PopularityOverview() {
         </p>
         {mode === 'concept' && !view?.classified && data.date && <p className="mb-2 text-xs text-warn">
           该日无可用概念归属快照，可切换「主板块」查看。
+        </p>}
+        {mode === 'concept' && !!view?.classified && watchedOnly && !watched && <p className="mb-2 text-xs text-warn">
+          该日没有已关注的概念，可切换「全部板块」或「主板块」。
         </p>}
         {coverage && [coverage.pct_change, coverage.amount, coverage.turnover_rate].some((n) => n < coverage.total) && (
           <p className="text-xs text-warn mb-2">
@@ -138,7 +152,7 @@ export default function PopularityOverview() {
               />
             ))}
           </div>
-        ) : <div className="text-center text-text-muted text-sm py-6">暂无已关注板块数据</div>}
+        ) : <div className="text-center text-text-muted text-sm py-6">当前范围暂无板块数据</div>}
       </Card>
       {expandedGroup && (
         <SectorDetailPanel

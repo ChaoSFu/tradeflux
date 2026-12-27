@@ -135,7 +135,9 @@ def export_popularity_summary(db, days, dst, analyses=None):
             for cohort in ("top200", "top50", "top20", "previous"):
                 previous = day.get("target_feedback") or {}
                 result = previous.get("effect") if cohort == "previous" else day.get("effects", {}).get(cohort)
-                writer.writerow({"date": d, "cohort": cohort, "status": "ok" if result else "missing_archive",
+                status = ("missing_archive" if result is None else "no_valid_quotes" if not result["valid"]
+                          else "partial" if result["missing"] else "ok")
+                writer.writerow({"date": d, "cohort": cohort, "status": status,
                                  "sample_date": (previous.get("sample_date") if cohort == "previous" else d),
                                  "new_count": day.get("new_count"), "exit_count": day.get("exit_count"),
                                  "close_confirmed": day.get("close_confirmed"),
@@ -151,16 +153,33 @@ def export_popularity_details(db, days, dst, analyses):
         "popularity_sector_daily": ["date", "mode", "code", "name", "index_code", "popularity_rank",
                                     "popularity", "count", "top20_count", "top50_count", "up_count",
                                     "flat_count", "down_count", "avg_pct_change", "valid_count",
-                                    "sector_pct", "total_amount", "migration", "core_labels"],
+                                    "sector_pct", "total_amount", "migration_status", "reason", "lifecycle",
+                                    "coverage_today", "coverage_previous", "rank_change", "weight_change",
+                                    "count_change", "entered", "exited", "membership_added", "membership_removed",
+                                    "membership_unknown", "core_labels", "core_strength"],
         "popularity_cohort_outcome": ["date", "sample_date", "stock_code", "rank", "pct_change",
                                      "source", "status", "still_ranked"],
+        "popularity_effective_stocks": ["trade_date", "stock_code", "stock_name", "rank", "rank_change",
+                                       "appearances_5d", "is_new", "pct_change", "amount", "turnover_rate",
+                                       "pct_change_source", "amount_source", "turnover_rate_source",
+                                       "suspended", "status"],
     }
     ledgers = {key: [] for key in specs}
     for d in days:
         overview = analyses[d]
         for mode, view in overview.get("sector_views", {}).items():
-            for g in view["groups"]:
-                ledgers["popularity_sector_daily"].append({**g, "date": d, "mode": mode})
+            for g in [*view["groups"], *view["departed"], *view["comparisons_only"]]:
+                comparison = g["migration"] or {}
+                ledgers["popularity_sector_daily"].append({**g, **comparison, "date": d, "mode": mode,
+                                                           "migration_status": comparison.get("status")})
+        for s in overview["stocks"]:
+            sources = s["quote_sources"]
+            status = ("suspended" if s["suspended"] else "ok" if len(sources) == 3
+                      else "partial" if sources else "no_valid_quotes")
+            ledgers["popularity_effective_stocks"].append({
+                **s, "trade_date": d, "stock_code": s["code"], "stock_name": s["name"], "status": status,
+                **{f"{k}_source": v for k, v in sources.items()},
+            })
         ledgers["popularity_cohort_outcome"].extend(get_previous_feedback(db, d, details=True)["rows"])
     for key, fields in specs.items():
         file = dst / f"{key}.csv"
@@ -169,7 +188,7 @@ def export_popularity_details(db, days, dst, analyses):
             writer.writerow(fields)
             writer.writerows([cell(row.get(k)) for k in fields] for row in ledgers[key])
         yield {"file": file.name, "table": key, "rows": len(ledgers[key]), "status": "derived",
-               "date_column": "date", "columns": fields}
+               "date_column": fields[0], "columns": fields}
 
 
 def sanitize_plan(row, target, previous):
@@ -328,21 +347,22 @@ def main():
                         print(f"  {name}: {type(exc).__name__}, skipped")
                 required = {"popularity_stock_daily", "popularity_archive", "popularity_stock_sector_daily", "app_config",
                             "stocks", "stock_daily_snapshots", "stock_day_facts", "stock_suspension_days",
-                            "sector_index_daily", "large_cap_market_daily", "large_cap_sync_batch", "cohort_outcome_quotes"}
+                            "sector_index_daily", "large_cap_market_daily", "large_cap_sync_batch", "cohort_outcome_quotes",
+                            "popularity_quote_daily"}
                 if required <= existing:
                     dst = tmp / "popularity_summary_daily.csv"
                     try:
                         from app.services.popularity_service import get_popularity_overview
                         ordered_days = sorted(days)
                         with Session(bind=conn, join_transaction_mode="create_savepoint") as db:
-                            analyses = {d: get_popularity_overview(db, as_of=d, include_stocks=False, allow_stale=False)
+                            analyses = {d: get_popularity_overview(db, as_of=d, allow_stale=False)
                                         for d in ordered_days}
                             stats = [export_popularity_summary(db, ordered_days, dst, analyses)]
                             stats.extend(export_popularity_details(db, ordered_days, tmp, analyses))
                         manifest["tables"].extend(stats)
                     except Exception as exc:
                         for filename in ("popularity_summary_daily.csv", "popularity_sector_daily.csv",
-                                         "popularity_cohort_outcome.csv"):
+                                         "popularity_cohort_outcome.csv", "popularity_effective_stocks.csv"):
                             (tmp / filename).unlink(missing_ok=True)
                         manifest["tables"].append({"table": "popularity_summary_daily", "status": "error",
                                                    "error_type": type(exc).__name__})

@@ -534,7 +534,22 @@ export interface PopularitySectorGroup extends Omit<TurnoverSectorGroup, 'avg_pc
   member_codes: string[]
   top20_count: number
   core_labels: Record<string, string[]>
-  migration: { rank_change: number | null; weight_change: number; count_change: number; entered: number; exited: number } | null
+  core_strength?: Record<string, Partial<Record<5 | 10, number>>>
+  migration: {
+    status: 'confirmed' | 'partial' | 'unavailable'
+    reason: string | null
+    lifecycle: 'emerging' | 'gone' | 'continuing' | null
+    coverage_today: number | null
+    coverage_previous: number | null
+    rank_change: number | null
+    weight_change: number | null
+    count_change: number | null
+    entered: number | null
+    exited: number | null
+    membership_added: number | null
+    membership_removed: number | null
+    membership_unknown: number | null
+  } | null
   trend: { date: string; rank: number | null; weight: number | null; count: number | null; classified?: number | null }[]
 }
 
@@ -571,6 +586,8 @@ export interface PopularityOverviewResponse {
   classified_count?: number
   target_feedback?: { date: string; sample_date: string | null; effect: PopularityEffect | null } | null
   core_premium?: number | null
+  sector_moves?: Record<'concept' | 'primary', Record<'emerging' | 'gone' | 'rising' | 'falling',
+    { name: string; weight_change: number }[]>>
 }
 
 // ─── 弱转强雷达 ───────────────────────────────────────────────────────────────

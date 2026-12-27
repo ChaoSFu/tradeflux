@@ -18,7 +18,7 @@ def popularity_overview(db: Session = Depends(get_db)):
 def popularity_summary(as_of: date, db: Session = Depends(get_db)):
     data = get_popularity_overview(db, as_of=as_of, include_stocks=False, allow_stale=False)
     return {key: data.get(key) for key in ("date", "effects", "new_count", "exit_count", "close_confirmed",
-                                          "target_feedback", "core_premium")}
+                                          "target_feedback", "core_premium", "sector_moves")}
 
 
 @router.get("/stocks/{code}")

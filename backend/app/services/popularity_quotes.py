@@ -1,8 +1,9 @@
 """同日已结算的人气股行情解析。页面、批量修复和导出使用同一套优先级。"""
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ..models.large_cap import LargeCapMarketDaily, LargeCapSyncBatch
 from ..models.market_effect import CohortOutcomeQuote
+from ..models.popularity import PopularityQuoteDaily
 from ..models.stock import Stock, StockDailySnapshot, StockSuspensionDay
 from ..models.stock_day_fact import StockDayFact
 from . import prompt_api
@@ -13,7 +14,7 @@ QUOTE_FIELDS = {"amount": "TRADING_VOLUMES", "pct_change": "CHG", "turnover_rate
 class DailyQuotes:
     def __init__(self, db, day, codes, archive_rows=()):
         self.rows = {r.stock_code: r for r in archive_rows}
-        self.snapshots, self.facts, self.large, self.outcomes, self.suspended = {}, {}, {}, {}, set()
+        self.snapshots, self.facts, self.large, self.outcomes, self.partial, self.suspended = {}, {}, {}, {}, {}, set()
         if not codes:
             return
         self.suspended = {code for (code,) in db.query(Stock.code).join(
@@ -33,6 +34,9 @@ class DailyQuotes:
         self.outcomes = dict(db.query(Stock.code, CohortOutcomeQuote).join(
             Stock, CohortOutcomeQuote.stock_id == Stock.id
         ).filter(Stock.code.in_(codes), CohortOutcomeQuote.trade_date == day, CohortOutcomeQuote.is_settled.is_(True)))
+        self.partial = {r.stock_code: r for r in db.query(PopularityQuoteDaily).filter(
+            PopularityQuoteDaily.trade_date == day, PopularityQuoteDaily.stock_code.in_(codes),
+            PopularityQuoteDaily.is_settled.is_(True))}
 
     def resolve(self, code):
         """已验证的本地终值优先；原始榜单是兜底，来源按字段记录。"""
@@ -42,7 +46,8 @@ class DailyQuotes:
             if code in self.suspended:
                 continue
             for name, table in (("snapshot", self.snapshots), ("stock_day_fact", self.facts),
-                                ("large_cap", self.large), ("cohort", self.outcomes), ("ranking", self.rows)):
+                                ("large_cap", self.large), ("cohort", self.outcomes),
+                                ("popularity_quote", self.partial), ("ranking", self.rows)):
                 value = prompt_api.cn_number(getattr(table.get(code), field, None))
                 if value is None:
                     continue
@@ -54,23 +59,21 @@ class DailyQuotes:
         return values, sources
 
 
-def store_missing_facts(db, day, quotes):
-    existing = {r.stock_code: r for r in db.query(StockDayFact).filter(
-        StockDayFact.trade_date == day, StockDayFact.stock_code.in_(quotes))} if quotes else {}
+def store_missing_quotes(db, day, quotes):
+    existing = {r.stock_code: r for r in db.query(PopularityQuoteDaily).filter(
+        PopularityQuoteDaily.trade_date == day, PopularityQuoteDaily.stock_code.in_(quotes))} if quotes else {}
+    now = datetime.now(timezone.utc)
     for code, fields in quotes.items():
-        fact = existing.get(code)
-        if fact is None:
-            fact = StockDayFact(trade_date=day, stock_code=code)
-            db.add(fact)
-        elif not fact.settled:
-            # 一次局部收盘回填不能把旧盘中字段一并提升为终值。
-            for c in StockDayFact.__table__.columns:
-                if c.name not in ("id", "trade_date", "stock_code", "stock_name", "market", "is_st"):
-                    setattr(fact, c.name, None)
+        row = existing.get(code)
+        if row is None:
+            row = PopularityQuoteDaily(trade_date=day, stock_code=code)
+            db.add(row)
+        elif not row.is_settled:
+            for field in QUOTE_FIELDS:
+                setattr(row, field, None)
         for field, value in fields.items():
-            if getattr(fact, field, None) is None:
-                setattr(fact, field, value / 1e8 if field == "amount" else value)
-        fact.settled = True
-        fact.fetched_at = datetime.now()
+            if getattr(row, field, None) is None:
+                setattr(row, field, value)
+        row.is_settled, row.source, row.captured_at = True, "eastmoney_prompt", now
     if quotes:
         db.commit()

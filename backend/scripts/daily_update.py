@@ -1825,6 +1825,14 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
         # 150~200 个 K 线请求，正是会被封的打法。见 _fill_history_gaps_from_prompt。
         _not_hit = [info for info in db_group if info.code not in dump_hit]
         _gap_reserve = -(-len(candidates) // 100) + _PROMPT_RESERVE_AFTER_GAPS   # 当日那根 + 后面必需的
+        from app.services.popularity_service import has_complete_archive
+        from app.services.popularity_requests import request_status
+        if (bar_is_settled(target_date, market_now)
+                and target_date == market_now.date()
+                and (_prompt_api.task_left() or 0) >= _gap_reserve + 2
+                and not has_complete_archive(db, target_date)
+                and request_status(db, target_date, "rank")["remaining"] >= 2):
+            _gap_reserve += 2  # 只从可选历史补数让出两次，不动总预算及核心额度
         kline_fallback, _, _gap_bars = _fill_history_gaps_from_prompt(
             _not_hit, db_klines_map, today_klines, target_date, _cal, _gap_reserve, log)
         if _gap_bars:
@@ -2520,8 +2528,6 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
         if run_settled and target_date == current_data_day:
             try:
                 from app.services.popularity_service import has_complete_archive, sync_popularity_on
-                if not has_complete_archive(db, target_date) and (_prompt_api.task_left() or 0) < 2:
-                    raise PromptError("不足两页请求预算，未发榜单请求")
                 n = sync_popularity_on(db, target_date, market_now=market_now if _market_probed else None)
                 log.info(f"人气榜：{target_date} 新归档 {n} 只")
             except Exception as e:

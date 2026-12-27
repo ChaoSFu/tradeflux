@@ -27,6 +27,8 @@ import re
 import string
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -94,6 +96,7 @@ TIMEOUT_TRIP = 3
 
 _count_lock = threading.Lock()
 _calls_total = 0                    # 本进程累计发出的选股请求
+_before_send = ContextVar("prompt_before_send", default=None)
 _task: Optional[dict] = None        # {"label", "limit", "used", "refused": [这一问的摘要, ...]}
 
 
@@ -130,6 +133,16 @@ def calls_total() -> int:
         return _calls_total
 
 
+@contextmanager
+def observe_send(callback):
+    """在共享节流和预算检查之后、HTTP 发出之前执行持久化计数。"""
+    token = _before_send.set(callback)
+    try:
+        yield
+    finally:
+        _before_send.reset(token)
+
+
 def _brief(keyword: str) -> str:
     """超额那一问的摘要：按代码问的只报只数和要的字段，不把一百个代码打进日志。"""
     if keyword.startswith("股票代码是"):
@@ -138,7 +151,7 @@ def _brief(keyword: str) -> str:
     return keyword[:40]
 
 
-def _take(keyword: str, *, reserve: bool = True) -> None:
+def _take(keyword: str, *, reserve: bool = True, before_send=None) -> None:
     global _calls_total
     with _count_lock:
         if _task is not None:
@@ -151,9 +164,11 @@ def _take(keyword: str, *, reserve: bool = True) -> None:
                 _task["refused"].append(_brief(keyword))
                 raise PromptBudgetExceeded(
                     f"本次{_task['label']}的选股 prompt 已用满 {_task['limit']} 次，这一问没发出：{_brief(keyword)}")
-            if reserve:
-                _task["used"] += 1
         if reserve:
+            if before_send is not None:
+                before_send()
+            if _task is not None:
+                _task["used"] += 1
             _calls_total += 1
 
 
@@ -328,7 +343,7 @@ def _post_search(keyword: str, *, url: str, headers: dict, body: dict, timeout: 
     from .eastmoney_fetcher import json_or_explain
     _take(keyword, reserve=False)    # 超额直接退出；冷却挡下的也不计入实发预算
     _throttle(board=url == BOARD_URL)
-    _take(keyword)
+    _take(keyword, before_send=_before_send.get())
     try:
         resp = httpx.post(url, headers=headers, json=body, timeout=timeout)
         retry_after = resp.headers.get("Retry-After", "") if resp.status_code in (403, 429, 503) else ""

@@ -54,3 +54,32 @@ class PopularityStockSectorDaily(Base):
     is_watched = Column(Boolean, nullable=False)
     source = Column(String(32), nullable=False)
     captured_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class PopularityQuoteDaily(Base):
+    """人气模块专用的局部终值。成交额单位：元。"""
+
+    __tablename__ = "popularity_quote_daily"
+
+    trade_date = Column(Date, primary_key=True)
+    stock_code = Column(String(10), primary_key=True)
+    pct_change = Column(Float)
+    amount = Column(Float)
+    turnover_rate = Column(Float)
+    is_settled = Column(Boolean, nullable=False)
+    source = Column(String(32), nullable=False)
+    captured_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class PopularityRequestDaily(Base):
+    """请求发出前持久化占额；失败也占额，共享冷却拦截不占额。"""
+
+    __tablename__ = "popularity_request_daily"
+
+    trade_date = Column(Date, primary_key=True)
+    kind = Column(String(10), primary_key=True)
+    calls = Column(Integer, nullable=False, default=0)
+    window_calls = Column(Integer, nullable=False, default=0)
+    last_sent_at = Column(DateTime(timezone=True))
+    status = Column(String(16), nullable=False)
+    reason = Column(String(160))

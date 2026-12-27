@@ -101,6 +101,18 @@ def _from_prompt_row(r: dict) -> dict:
             "volume_ratio": r.get("volume_ratio"), "total_market_cap": yi(r.get("total_market_cap"))}
 
 
+def _has_daily_context(row: StockDayFact) -> bool:
+    # 旧版人气局部写入只有涨幅/成交额/换手率。保留其数值，但不因此认定已有完整日事实。
+    return any(getattr(row, field) is not None for field in
+               ("price", "pct_change_5d", "pct_change_10d", "pct_change_20d", "pct_change_60d",
+                "volume_ratio", "total_market_cap"))
+
+
+def _with_legacy_slots(ask: list[str], legacy: list[str]) -> list[str]:
+    # 不因修复旧的局部行增加独立请求或多翻一批。
+    return ask + legacy[:(-len(ask)) % prompt_api.CODES_PER_QUERY]
+
+
 def facts(db: Session, d: date, codes: Iterable[str], *, fetch: bool = True,
           market_now: Optional[datetime] = None) -> Dict[str, SimpleNamespace]:
     """d 这天这些票的事实。见模块说明。拿不到的不在返回里。"""
@@ -116,9 +128,12 @@ def facts(db: Session, d: date, codes: Iterable[str], *, fetch: bool = True,
                                                                      StockDayFact.stock_code.in_(rest))} if rest else {}
     need = [c for c in rest if c not in stored]
     unsettled = [c for c, r in stored.items() if not r.settled]
+    legacy = [c for c, r in stored.items() if r.settled and not _has_daily_context(r)]
     if fetch and (need or unsettled) and (market_now is not None or might_be_current(d)):
         cur, settled, _now = current_day(db, market_now)
         ask = need + (unsettled if settled else [])
+        if settled:
+            ask = _with_legacy_slots(ask, legacy)
         if cur == d and ask:
             got = _fetch_and_store(db, d, ask, bool(settled))
             stored.update(got)
@@ -130,11 +145,13 @@ def facts(db: Session, d: date, codes: Iterable[str], *, fetch: bool = True,
 def backfill_facts(db: Session, d: date, codes: Iterable[str]) -> Dict[str, StockDayFact]:
     """历史补数：按「那一天」问这些票（只认带那天的列），存成已收盘。已存过的不再问。"""
     codes = list(dict.fromkeys(c for c in codes if c))
-    have = {c for (c,) in db.query(StockDayFact.stock_code).filter(StockDayFact.trade_date == d,
-                                                                   StockDayFact.stock_code.in_(codes))} if codes else set()
+    rows = list(db.query(StockDayFact).filter(StockDayFact.trade_date == d,
+                                            StockDayFact.stock_code.in_(codes))) if codes else []
+    have = {r.stock_code for r in rows}
     have |= {c for (c,) in db.query(LargeCapMarketDaily.stock_code).filter(
         LargeCapMarketDaily.trade_date == d, LargeCapMarketDaily.stock_code.in_(codes))} if codes else set()
-    need = [c for c in codes if c not in have]
+    need = _with_legacy_slots([c for c in codes if c not in have],
+                              [r.stock_code for r in rows if not r.settled or not _has_daily_context(r)])
     return _fetch_and_store(db, d, need, True, on=d) if need else {}
 
 
@@ -155,6 +172,8 @@ def _fetch_and_store(db: Session, d: date, codes: List[str], settled: bool,
         vals = _from_prompt_row(r)
         row = existing.get(code) or StockDayFact(trade_date=d, stock_code=code)
         for k, v in vals.items():
+            if v is None and row.settled and settled:
+                continue  # 不拿补数的空字段覆盖存量有效终值
             setattr(row, k, v)
         row.settled, row.fetched_at = settled, now
         if code not in existing:

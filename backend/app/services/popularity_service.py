@@ -14,7 +14,8 @@ from ..models.stock import Stock, StockDailySnapshot
 from . import prompt_api
 from .eastmoney_fetcher import SH_TZ, bar_is_settled
 from .pool_config_service import POPULARITY_DEFAULT, popularity_prompt
-from .popularity_quotes import DailyQuotes, QUOTE_FIELDS, store_missing_facts
+from .popularity_quotes import DailyQuotes, QUOTE_FIELDS, store_missing_quotes
+from .popularity_requests import record_skip, request_status, track_requests
 from .popularity_sectors import sector_views
 from .trading_calendar import get_trading_days
 
@@ -93,7 +94,9 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
         now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
         if not bar_is_settled(day, now):
             raise prompt_api.PromptError(f"{day} 尚未收盘，跳过正式归档")
-    rows = fetch_popularity_on(day, market_now=market_now, template=popularity_prompt(db))
+    template = popularity_prompt(db)
+    with track_requests(db, day, "rank"):
+        rows = fetch_popularity_on(day, market_now=market_now, template=template)
     sectors = db.query(Sector).order_by(Sector.is_watched.desc(), Sector.code).all()
     by_id = {s.id: s for s in sectors if s.is_watched}
     by_name: dict[str, Sector] = {}
@@ -166,16 +169,8 @@ def _rankings(db, day):
             .order_by(PopularityStockDaily.rank).all()) if day else []
 
 
-def repair_popularity_quotes(db: Session, day: date, *, market_now: datetime | None = None,
-                             max_requests: int = 1) -> int:
-    """今日与昨榜共用一批；不改原始榜单，补回的终值供其他本地模块复用。"""
-    left = prompt_api.task_left()
-    if max_requests <= 0 or left == 0:
-        return 0
-    if market_now is not None:
-        market_now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
-        if not bar_is_settled(day, market_now):
-            return 0
+def pending_quote_fields(db: Session, day: date) -> dict[str, set[str]]:
+    """纯读库；资源紧张时固定先补昨榜缺的涨幅。"""
     rows = _rankings(db, day)
     current = rows if complete_rows(rows) else []
     prev_day = _previous_day(db, day)
@@ -195,21 +190,39 @@ def repair_popularity_quotes(db: Session, day: date, *, market_now: datetime | N
         missing = {k for k, v in quotes.resolve(code)[0].items() if v is None}
         if missing:
             needs.setdefault(code, set()).update(missing)
+    return needs
+
+
+def repair_popularity_quotes(db: Session, day: date, *, market_now: datetime | None = None,
+                             max_requests: int = 1) -> int:
+    """今日与昨榜共用一批；不改原始榜单，局部终值不进入共享日事实。"""
+    if request_status(db, day, "quotes")["remaining"] == 0:
+        return 0
+    if market_now is not None:
+        market_now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
+        if not bar_is_settled(day, market_now):
+            return 0
+    needs = pending_quote_fields(db, day)
     chunk = list(needs)[:prompt_api.CODES_PER_QUERY]
     if not chunk:
+        record_skip(db, day, "quotes", "no_gap")
+        return 0
+    if max_requests <= 0:
+        record_skip(db, day, "quotes", "task_budget")
         return 0
     current_settled = _is_current_settled(day, market_now)
     keyword = prompt_api.codes_keyword(chunk, _quote_keyword(day))
-    items, _ = prompt_api.search_all(keyword, page_size=100, max_pages=1)
-    out = {}
-    for item in items:
-        code = str(item.get("SECURITY_CODE") or "").strip()
-        if code in chunk:
-            values = {k: v for k, v in _quote_values(item, day, current_settled).items()
-                      if v is not None and k in needs[code]}
-            if values:
-                out[code] = values
-    store_missing_facts(db, day, out)
+    with track_requests(db, day, "quotes"):
+        items, _ = prompt_api.search_all(keyword, page_size=100, max_pages=1)
+        out = {}
+        for item in items:
+            code = str(item.get("SECURITY_CODE") or "").strip()
+            if code in needs and code in chunk:
+                values = {k: v for k, v in _quote_values(item, day, current_settled).items()
+                          if v is not None and k in needs[code]}
+                if values:
+                    out[code] = values
+        store_missing_quotes(db, day, out)
     return len(out)
 
 
@@ -379,7 +392,7 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
              "appearances_5d": appearances[r.stock_code] if history_days == 5 else None,
              "is_new": prev_rank is None if previous is not None else None}
         stocks.append(s)
-    views = sector_views(db, day, sessions, by_day, complete_days, stocks)
+    views = sector_views(db, day, sessions, by_day, complete_days, stocks, recent_sessions(db, day, 10))
     coverage = {"total": len(stocks), **{
         field: sum(s[field] is not None for s in stocks) for field in QUOTE_FIELDS
     }}
@@ -393,12 +406,29 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
     top20, top200 = effects["top20"], effects["top200"]
     premium = round(top20["avg"] - top200["avg"], 2) if all(
         s["valid"] >= 0.8 * s["total"] and s["avg"] is not None for s in (top20, top200)) else None
+    recap_moves = {}
+    for mode, view in views.items():
+        confirmed = [g for g in view["groups"] if g["migration"]["status"] == "confirmed"]
+        def names(groups):
+            return [{"name": g["name"], "weight_change": g["migration"]["weight_change"]} for g in groups[:3]]
+
+        recap_moves[mode] = {
+            "emerging": names([g for g in confirmed if g["migration"]["lifecycle"] == "emerging"]),
+            "gone": names(view["departed"]),
+            "rising": names(sorted((g for g in confirmed if g["migration"]["lifecycle"] == "continuing"
+                                    and g["migration"]["weight_change"] > 0),
+                                   key=lambda g: -g["migration"]["weight_change"])),
+            "falling": names(sorted((g for g in confirmed if g["migration"]["lifecycle"] == "continuing"
+                                     and g["migration"]["weight_change"] < 0),
+                                    key=lambda g: g["migration"]["weight_change"])),
+        }
     return {"date": day.isoformat(), **status,
             "previous_date": prev_day.isoformat() if prev_day else None,
             "close_confirmed": archive.close_confirmed if archive else None,
             "history_days": history_days, "stocks": stocks if include_stocks else [],
             "archive_source": archive.source if archive else None,
             "sector_groups": views["primary"]["groups"], "sector_views": views, "quote_coverage": coverage,
+            "sector_moves": recap_moves,
             "effects": effects, "core_premium": premium,
             "total_amount": sum(s["amount"] or 0 for s in stocks) if coverage["amount"] else None,
             "classified_count": sum(bool(s["sector_code"] and s["sector_name"]) for s in stocks),

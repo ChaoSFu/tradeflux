@@ -3,7 +3,9 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from app.models.market_index import SectorIndexDaily
-from app.models.popularity import PopularityArchive, PopularityStockDaily, PopularityStockSectorDaily
+from app.models.popularity import (
+    PopularityArchive, PopularityQuoteDaily, PopularityRequestDaily, PopularityStockDaily, PopularityStockSectorDaily,
+)
 from app.models.market_effect import CohortOutcomeQuote
 from app.models.stock_day_fact import StockDayFact
 from app.models.sector import Sector
@@ -21,6 +23,8 @@ def setup_popularity(db):
     PopularityStockDaily.__table__.create(db.get_bind())
     PopularityArchive.__table__.create(db.get_bind())
     PopularityStockSectorDaily.__table__.create(db.get_bind())
+    PopularityQuoteDaily.__table__.create(db.get_bind())
+    PopularityRequestDaily.__table__.create(db.get_bind())
     CohortOutcomeQuote.__table__.create(db.get_bind(), checkfirst=True)
     _write_cache(db, DAYS)
 
@@ -243,7 +247,7 @@ def test_summary_export_keeps_missing_date_blank(db, tmp_path):
     assert export_popularity_summary(db, [DAYS[-2], TODAY], path)["rows"] == 8
     with path.open() as f:
         summary = list(csv.DictReader(f))
-    assert summary[0]["status"] == "ok" and summary[0]["total"] == "200"
+    assert summary[0]["status"] == "no_valid_quotes" and summary[0]["total"] == "200"
     assert summary[4]["status"] == "missing_archive" and summary[4]["total"] == ""
 
 
@@ -274,7 +278,7 @@ def test_concepts_and_combined_single_batch_with_missing_today(db, monkeypatch):
     groups = data["sector_views"]["concept"]["groups"]
     assert data["effects"]["top200"]["total"] == 200 and sum(g["count"] for g in groups) == 201
     unknown = next(g for g in groups if g["name"] == "未收录题材")
-    assert unknown["index_code"] is None and unknown["migration"] is None and not unknown["core_labels"]
+    assert unknown["index_code"] is None and unknown["migration"]["status"] == "unavailable" and not unknown["core_labels"]
     assert len(calls) == 2
     assert normalize_popularity_prompt(POPULARITY_DEFAULT.replace("；所属行业", "")).endswith("所属概念")
     with pytest.raises(ValueError):
@@ -310,7 +314,7 @@ def test_today_and_yesterday_share_one_batch_and_reuse_identical_repair(db, monk
     data = service.get_popularity_overview(db, as_of=TODAY)
     assert data["target_feedback"]["effect"]["valid"] == 200
     assert data["target_feedback"]["effect"]["loss_over_5_pct"] == 0.5
-    assert data["stocks"][0]["quote_sources"]["pct_change"] == "stock_day_fact"
+    assert data["stocks"][0]["quote_sources"]["pct_change"] == "popularity_quote"
 
 
 def test_pool_prompt_config_saves_valid_template_without_request(db, monkeypatch):
@@ -351,7 +355,8 @@ def test_migration_does_not_treat_changed_membership_as_exit(db):
     db.commit()
     data = service.get_popularity_overview(db, as_of=TODAY)
     g = next(g for g in data["sector_views"]["concept"]["groups"] if g["code"] == "BK0001")
-    assert g["count"] == 199 and g["migration"] is None
+    assert g["count"] == 199 and g["migration"]["status"] == "confirmed"
+    assert g["migration"]["membership_removed"] == 1 and g["migration"]["exited"] == 0
     assert [point["count"] for point in g["trend"][-2:]] == [200, 199]
 
 
@@ -374,7 +379,8 @@ def test_repair_honors_shared_cooldown_and_task_budget(db, monkeypatch, tmp_path
         api.finish_task()
     api.start_task("人气补数", limit=0)
     try:
-        assert service.repair_popularity_quotes(db, TODAY, market_now=closed) == 0
+        with pytest.raises(api.PromptBudgetExceeded, match="预算不足"):
+            service.repair_popularity_quotes(db, TODAY, market_now=closed)
     finally:
         api.finish_task()
 
@@ -403,18 +409,22 @@ def test_summary_endpoint_rejects_using_old_archive_as_target(db):
 
 
 def test_archive_uses_two_pages_and_never_persists_failed_second_page(db, monkeypatch):
+    import httpx
     rows = upstream_rows()
     calls = []
     closed = datetime(2026, 12, 24, 16, tzinfo=service.SH_TZ)
     fail = True
 
-    def search(keyword, *, page_no, **kwargs):
+    def post(url, *, json, **kwargs):
+        page_no = json["pageNo"]
         calls.append(page_no)
+        request = httpx.Request("POST", url)
         if fail and page_no == 2:
-            raise service.prompt_api.PromptError("模拟第 2 页失败")
-        return {"total": 200, "dataList": rows[(page_no - 1) * 100:page_no * 100]}
+            return httpx.Response(502, request=request)
+        return httpx.Response(200, request=request, json={"data": {"result": {
+            "total": 200, "dataList": rows[(page_no - 1) * 100:page_no * 100]}}})
 
-    monkeypatch.setattr(service.prompt_api, "search", search)
+    monkeypatch.setattr(service.prompt_api.httpx, "post", post)
     with pytest.raises(service.prompt_api.PromptError, match="尚未收盘"):
         service.sync_popularity_on(db, TODAY, market_now=closed.replace(hour=14))
     assert calls == []
@@ -422,7 +432,130 @@ def test_archive_uses_two_pages_and_never_persists_failed_second_page(db, monkey
         service.sync_popularity_on(db, TODAY, market_now=closed)
     assert not service.has_complete_archive(db, TODAY)
     assert db.get(PopularityArchive, TODAY) is None
+    # 同自然日已实发两页；不立刻重打。次日才允许一次新的两页查询。
+    with pytest.raises(service.prompt_api.PromptBudgetExceeded, match="分页额度"):
+        service.sync_popularity_on(db, TODAY, market_now=closed)
+    from app.services import popularity_requests
+    real_datetime = datetime
+
+    class NextDay(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) + timedelta(days=1)
+
+    monkeypatch.setattr(popularity_requests, "datetime", NextDay)
     fail = False
     assert service.sync_popularity_on(db, TODAY, market_now=closed) == 200
     assert service.sync_popularity_on(db, TODAY, market_now=closed) == 0
     assert calls == [1, 2, 1, 2]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_quote_budget_survives_rerun_and_never_touches_shared_facts(db, monkeypatch, fails):
+    import httpx
+    from app.services.popularity_requests import request_status
+
+    complete(db, DAYS[-2])
+    db.add(StockDayFact(trade_date=TODAY, stock_code="001001", settled=False, price=500, pct_change=90))
+    db.commit()
+    calls = []
+
+    def post(url, *, json, **kwargs):
+        calls.append(json)
+        return httpx.Response(502 if fails else 200, request=httpx.Request("POST", url), json={"data": {"result": {
+            "total": 1, "dataList": [{"SECURITY_CODE": "001001", f"CHG{{{TODAY}}}": "-8"}]}}})
+
+    api = service.prompt_api
+    monkeypatch.setattr(api.httpx, "post", post)
+    closed = datetime(2026, 12, 24, 16, tzinfo=service.SH_TZ)
+    if fails:
+        with pytest.raises(api.PromptError):
+            service.repair_popularity_quotes(db, TODAY, market_now=closed)
+    else:
+        assert service.repair_popularity_quotes(db, TODAY, market_now=closed) == 1
+    from sqlalchemy.orm import Session
+    with Session(bind=db.get_bind()) as rerun:
+        assert service.repair_popularity_quotes(rerun, TODAY, market_now=closed) == 0
+        status = request_status(rerun, TODAY, "quotes")
+        assert status["calls"] == 1 and status["status"] == ("failed" if fails else "success")
+    assert len(calls) == 1
+    assert db.query(StockDayFact).count() == 1
+    fact = db.query(StockDayFact).one()
+    assert not fact.settled and fact.price == 500 and fact.pct_change == 90
+    assert db.query(PopularityQuoteDaily).count() == int(not fails)
+
+
+def test_confirmed_and_partial_sector_changes_do_not_infer_membership(db):
+    yesterday = DAYS[-2]
+    complete(db, yesterday)
+    complete(db, TODAY, offset=1000)
+    db.flush()
+    for row in db.query(PopularityStockDaily):
+        row.sector_code = ("BK0001" if row.date == yesterday else "BK0002") if row.rank == 1 else "BK0003"
+        row.sector_name = row.sector_code
+    db.commit()
+    view = service.get_popularity_overview(db, as_of=TODAY)["sector_views"]["primary"]
+    emerging = next(g for g in view["groups"] if g["code"] == "BK0002")
+    assert emerging["migration"]["lifecycle"] == "emerging" and not emerging["migration"]["entered"]
+    assert emerging["migration"]["membership_added"] == 1
+    assert view["departed"][0]["migration"]["lifecycle"] == "gone"
+    assert view["departed"][0]["migration"]["membership_removed"] == 1
+    unknown = db.query(PopularityStockDaily).filter_by(date=TODAY, rank=2).one()
+    unknown.sector_code = unknown.sector_name = None
+    db.commit()
+    view = service.get_popularity_overview(db, as_of=TODAY)["sector_views"]["primary"]
+    assert view["classified"] == 199 and not view["departed"]
+    assert next(g for g in view["groups"] if g["code"] == "BK0003")["migration"]["status"] == "partial"
+    assert next(g for g in view["groups"] if g["code"] == "BK0003")["migration"]["membership_unknown"] == 1
+
+
+def test_export_effective_quotes_mirror_overview_without_network(db, tmp_path, monkeypatch):
+    import csv
+    from export_tradeflux_market_recap import export_popularity_details
+    from app.services.popularity_quotes import store_missing_quotes
+
+    add_stock(db, TODAY, "000001", 1, pct=None, amount=None)
+    complete(db, TODAY)
+    db.commit()
+    store_missing_quotes(db, TODAY, {"000001": {"pct_change": 3.25, "amount": 2e8}})
+    monkeypatch.setattr(service.prompt_api.httpx, "post", lambda *a, **kw: pytest.fail("导出不允许联网"))
+    overview = service.get_popularity_overview(db, as_of=TODAY)
+    assert len(list(export_popularity_details(db, [TODAY], tmp_path, {TODAY: overview}))) == 3
+    with (tmp_path / "popularity_effective_stocks.csv").open() as f:
+        row = next(csv.DictReader(f))
+    assert float(row["pct_change"]) == overview["stocks"][0]["pct_change"] == 3.25
+    assert row["pct_change_source"] == "popularity_quote" and row["status"] == "partial"
+
+
+def test_backfill_check_is_read_only(db, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from scripts import backfill_popularity
+
+    complete(db, TODAY)
+    db.commit()
+    monkeypatch.setattr(backfill_popularity, "SessionLocal", lambda: nullcontext(db))
+    monkeypatch.setattr(backfill_popularity, "update_lock", lambda hold: nullcontext())
+    monkeypatch.setattr(backfill_popularity, "init_db", lambda: pytest.fail("--check 不改库"))
+    monkeypatch.setattr(backfill_popularity, "probe_market_now", lambda: pytest.fail("--check 不探行情"))
+    monkeypatch.setattr(service.prompt_api.httpx, "post", lambda *a, **kw: pytest.fail("--check 不发请求"))
+    assert backfill_popularity.main(["--date", TODAY.isoformat(), "--check"]) == 0
+    assert "榜单完整" in capsys.readouterr().out and db.query(PopularityRequestDaily).count() == 0
+
+
+def test_relative_strength_requires_exact_settled_window(db):
+    from app.services.popularity_sectors import _relative_moves
+
+    stock = Stock(code="000001", name="甲")
+    db.add(stock)
+    db.flush()
+    for d in DAYS[-5:]:
+        db.add(StockDailySnapshot(stock_id=stock.id, date=d, pct_change=2, is_settled=d != TODAY))
+        db.add(SectorIndexDaily(sector_code="BK0001", date=d, pct_change=1))
+    db.commit()
+    ret, sector = _relative_moves(db, TODAY, DAYS[-5:], {"BK0001"}, {"000001"})
+    assert ret == {} and sector["BK0001"][5] == pytest.approx(100 * (1.01 ** 5 - 1))
+    db.query(StockDailySnapshot).filter_by(date=TODAY).one().is_settled = True
+    db.commit()
+    ret, sector = _relative_moves(db, TODAY, DAYS[-5:], {"BK0001"}, {"000001"})
+    assert ret["000001"][5] - sector["BK0001"][5] == pytest.approx(100 * (1.02 ** 5 - 1.01 ** 5))
+    assert 10 not in ret["000001"]
