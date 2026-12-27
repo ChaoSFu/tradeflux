@@ -49,6 +49,7 @@ export default function PopularityOverview() {
   }
 
   const expandedGroup = groups.find((g) => g.code === expandedSector)
+  const coverage = data.quote_coverage
   return (
     <div className="space-y-4 animate-fade-in">
       <Card
@@ -58,6 +59,11 @@ export default function PopularityOverview() {
         <p className="text-xs text-text-muted mb-2">
           {data.date} · 东方财富个股人气榜前 200 · 按已关注板块汇总 · 板块人气由 TradeFlux 计算
         </p>
+        {coverage && [coverage.pct_change, coverage.amount, coverage.turnover_rate].some((n) => n < coverage.total) && (
+          <p className="text-xs text-warn mb-2">
+            行情覆盖 · 涨幅 {coverage.pct_change}/{coverage.total} · 成交额 {coverage.amount}/{coverage.total} · 换手率 {coverage.turnover_rate}/{coverage.total}
+          </p>
+        )}
         {groups.length > 0 ? (
           <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
             {groups.map((group) => (

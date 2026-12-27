@@ -110,6 +110,7 @@ export function SectorRow({
   onClick?: () => void
 }) {
   const BiasIcon = BIAS_ICON[group.bias]
+  const hasEffect = group.avg_pct_change != null
   const indexPct = 'sector_pct' in group ? group.sector_pct : sectorPctToday ?? group.avg_pct_change
   const popularityTitle = 'popularity' in group
     ? `板块人气第 ${group.popularity_rank} · ${group.popularity} 分 · 上榜 ${group.count} 只 · Top50 ${group.top50_count} 只。按上榜股 ∑(201 − 名次) 汇总`
@@ -132,7 +133,7 @@ export function SectorRow({
         )}
       </div>
       <div className={cn('flex items-center gap-1 text-xs font-medium px-1.5 py-0.5 rounded shrink-0', BIAS_COLOR[group.bias])}>
-        <BiasIcon className="w-3 h-3" /> {BIAS_LABEL[group.bias]}
+        <BiasIcon className="w-3 h-3" /> {hasEffect ? BIAS_LABEL[group.bias] : '无行情'}
       </div>
       <div className="flex-1 min-w-[60px]">
         <UpDownBar up={group.up_count} flat={group.flat_count} down={group.down_count} />
@@ -144,11 +145,15 @@ export function SectorRow({
         {indexPct == null ? '未知' : pctSign(indexPct)}
       </span>
       <span className="text-xs text-text-muted w-20 text-center shrink-0 font-mono">
-        <span className="text-up">{group.up_count}</span>
-        <span className="text-text-muted/60 mx-0.5">/</span>
-        <span className="text-text-muted">{group.flat_count}</span>
-        <span className="text-text-muted/60 mx-0.5">/</span>
-        <span className="text-down">{group.down_count}</span>
+        {hasEffect ? (
+          <>
+            <span className="text-up">{group.up_count}</span>
+            <span className="text-text-muted/60 mx-0.5">/</span>
+            <span className="text-text-muted">{group.flat_count}</span>
+            <span className="text-text-muted/60 mx-0.5">/</span>
+            <span className="text-down">{group.down_count}</span>
+          </>
+        ) : '—'}
       </span>
       <span className={cn('text-sm font-mono font-medium w-16 text-right shrink-0', pctColor(group.avg_pct_change))}>
         {pctSign(group.avg_pct_change)}

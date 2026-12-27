@@ -1,9 +1,9 @@
 """按交易日采集东方财富真实人气排名，只读本地快照生成页面数据。"""
 
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..models.market_index import IndexDailySnapshot, SectorIndexDaily
@@ -11,16 +11,44 @@ from ..models.popularity import PopularityStockDaily
 from ..models.sector import Sector
 from ..models.stock import Stock, StockDailySnapshot
 from . import prompt_api
+from .eastmoney_fetcher import SH_TZ, bar_is_settled
 from .trading_calendar import get_trading_days
 from .turnover_service import _classify_bias
 
 TOP_LIMIT = 200
+QUOTE_FIELDS = {"amount": "TRADING_VOLUMES", "pct_change": "CHG", "turnover_rate": "TURNOVER_RATE"}
+QUOTE_LABELS = "涨跌幅", "成交额", "换手率"
 
 
-def fetch_popularity_on(day: date) -> list[dict]:
+def _quote_values(item: dict, day: date, current_settled: bool) -> dict:
+    values = {}
+    for name, key in QUOTE_FIELDS.items():
+        dated = prompt_api._dated(item, key, day)
+        value = prompt_api.cn_number(dated)
+        if value is None and current_settled:
+            # 最新交易日的选股结果可能只发无日期列。跨日历史仍只认带日期的数据。
+            value = prompt_api.cn_number(item.get(key))
+        values[name] = value
+    return values
+
+
+def _is_current_settled(day: date, market_now: datetime | None) -> bool:
+    if market_now is None:
+        return False
+    now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
+    return day == now.date() and bar_is_settled(day, now)
+
+
+def _quote_keyword(day: date) -> str:
     ds = prompt_api.date_phrase(day)
-    keyword = f"{ds}人气排名前{TOP_LIMIT}；{ds}涨跌幅；{ds}成交额；{ds}换手率；所属行业；所属概念"
+    return "；".join(ds + label for label in QUOTE_LABELS)
+
+
+def fetch_popularity_on(day: date, *, market_now: datetime | None = None) -> list[dict]:
+    ds = prompt_api.date_phrase(day)
+    keyword = f"{ds}人气排名前{TOP_LIMIT}；{_quote_keyword(day)}；所属行业；所属概念"
     items, total = prompt_api.search_all(keyword, page_size=100, max_pages=2)
+    current_settled = _is_current_settled(day, market_now)
     rows = []
     for item in items:
         rank = prompt_api.cn_number(item.get(f"GUBA_TOP_REAL_TIME{{{day}}}"))
@@ -32,9 +60,7 @@ def fetch_popularity_on(day: date) -> list[dict]:
             "stock_name": str(item.get("SECURITY_SHORT_NAME") or code).strip() or code,
             "market": item.get("MARKET_SHORT_NAME"),
             "rank": int(rank),
-            "amount": prompt_api.cn_number(prompt_api._dated(item, "TRADING_VOLUMES", day)),
-            "pct_change": prompt_api.cn_number(prompt_api._dated(item, "CHG", day)),
-            "turnover_rate": prompt_api.cn_number(prompt_api._dated(item, "TURNOVER_RATE", day)),
+            **_quote_values(item, day, current_settled),
             "industry": str(item.get("INDUSTRY") or "").strip(),
             "concepts": prompt_api._style_concepts(item.get("STYLE_CONCEPT")) or [],
         })
@@ -44,11 +70,11 @@ def fetch_popularity_on(day: date) -> list[dict]:
     return sorted(rows, key=lambda row: row["rank"])
 
 
-def sync_popularity_on(db: Session, day: date) -> int:
+def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = None) -> int:
     """同日完整快照仅采集一次。拉取和校验完成后才写入。"""
     if db.query(PopularityStockDaily.id).filter_by(date=day).first() is not None:
         return 0
-    rows = fetch_popularity_on(day)
+    rows = fetch_popularity_on(day, market_now=market_now)
     sectors = db.query(Sector).filter(Sector.is_watched.is_(True)).order_by(Sector.code).all()
     by_id = {s.id: s for s in sectors}
     by_name: dict[str, Sector] = {}
@@ -65,6 +91,58 @@ def sync_popularity_on(db: Session, day: date) -> int:
                                     sector_name=sector.name if sector else None, **row))
     db.commit()
     return len(rows)
+
+
+def quote_coverage(db: Session, day: date) -> dict:
+    columns = [getattr(PopularityStockDaily, name) for name in QUOTE_FIELDS]
+    counts = db.query(func.count(PopularityStockDaily.id), *(func.count(c) for c in columns)).filter(
+        PopularityStockDaily.date == day).one()
+    return dict(zip(("total", *QUOTE_FIELDS), counts))
+
+
+def repair_popularity_quotes(db: Session, day: date, *, market_now: datetime | None = None) -> int:
+    """保留原榜单，先复用同日已结算行情，再批量补仍缺的字段。"""
+    rows = db.query(PopularityStockDaily).filter(
+        PopularityStockDaily.date == day,
+        or_(*(getattr(PopularityStockDaily, name).is_(None) for name in QUOTE_FIELDS)),
+    ).order_by(PopularityStockDaily.rank).all()
+    if not rows:
+        return 0
+
+    def missing(row):
+        return any(getattr(row, name) is None for name in QUOTE_FIELDS)
+
+    updated = set()
+
+    def fill(row, values):
+        for name, value in values.items():
+            if value is not None and getattr(row, name) is None:
+                setattr(row, name, value)
+                updated.add(row.stock_code)
+
+    snapshots = {code: snap for code, snap in db.query(Stock.code, StockDailySnapshot)
+                 .join(Stock, StockDailySnapshot.stock_id == Stock.id)
+                 .filter(Stock.code.in_([r.stock_code for r in rows]), StockDailySnapshot.date == day,
+                         StockDailySnapshot.is_settled.is_(True))}
+    for row in rows:
+        snap = snapshots.get(row.stock_code)
+        if snap is not None:
+            fill(row, {name: getattr(snap, name) for name in QUOTE_FIELDS})
+    if updated:
+        db.commit()
+
+    remaining = [row for row in rows if missing(row)]
+    current_settled = _is_current_settled(day, market_now)
+    for start in range(0, len(remaining), prompt_api.CODES_PER_QUERY):
+        chunk = {row.stock_code: row for row in remaining[start:start + prompt_api.CODES_PER_QUERY]}
+        keyword = prompt_api.codes_keyword(list(chunk), _quote_keyword(day))
+        items, _ = prompt_api.search_all(keyword, page_size=100, max_pages=2)
+        for item in items:
+            row = chunk.get(str(item.get("SECURITY_CODE") or "").strip())
+            if row is not None:
+                fill(row, _quote_values(item, day, current_settled))
+        db.commit()
+    return len(updated)
 
 
 def recent_sessions(db: Session, day: date, count: int = 5) -> list[date]:
@@ -141,4 +219,8 @@ def get_popularity_overview(db: Session) -> dict:
     sector_groups.sort(key=lambda g: (-g["popularity"], g["name"]))
     for i, group in enumerate(sector_groups, 1):
         group["popularity_rank"] = i
-    return {"date": day.isoformat(), "history_days": history_days, "stocks": stocks, "sector_groups": sector_groups}
+    coverage = {"total": len(stocks), **{
+        field: sum(s[field] is not None for s in stocks) for field in QUOTE_FIELDS
+    }}
+    return {"date": day.isoformat(), "history_days": history_days, "stocks": stocks,
+            "sector_groups": sector_groups, "quote_coverage": coverage}

@@ -1,11 +1,11 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from app.models.market_index import SectorIndexDaily
 from app.models.popularity import PopularityStockDaily
 from app.models.sector import Sector
-from app.models.stock import Stock
+from app.models.stock import Stock, StockDailySnapshot
 from app.services import popularity_service as service
 from app.services.trading_calendar import _write_cache
 
@@ -109,3 +109,43 @@ def test_missing_previous_archive_keeps_history_unknown(db):
     assert data["history_days"] == 2
     assert stock["rank_change"] is None and stock["is_new"] is None and stock["appearances_5d"] is None
     assert service.get_popularity_stock(db, "000001")["rank"] == 3
+
+
+def test_undated_quotes_require_confirmed_latest_close(db, monkeypatch):
+    rows = upstream_rows()
+    for row in rows:
+        row["TRADING_VOLUMES"] = row.pop(f"TRADING_VOLUMES{{{TODAY}}}")
+        row["TURNOVER_RATE"] = row.pop(f"TURNOVER_RATE{{{TODAY}}}")
+        row["CHG"] = row.pop(f"CHG{{{TODAY}}}")
+    monkeypatch.setattr(service.prompt_api, "search_all", lambda *a, **kw: (rows, 200))
+    closed = datetime(2026, 12, 24, 16, tzinfo=service.SH_TZ)
+    for now in (None, closed.replace(hour=14), closed + timedelta(days=1)):
+        assert service.fetch_popularity_on(TODAY, market_now=now)[0]["pct_change"] is None
+    assert service.sync_popularity_on(db, TODAY, market_now=closed) == 200
+    assert service.quote_coverage(db, TODAY) == {"total": 200, "amount": 200, "pct_change": 200, "turnover_rate": 200}
+
+
+def test_repair_only_missing_fields_preserves_rank_and_retries_only_missing_codes(db, monkeypatch):
+    stock = Stock(code="000001", name="甲")
+    db.add(stock)
+    db.flush()
+    db.add(StockDailySnapshot(stock_id=stock.id, date=TODAY, is_settled=True,
+                              pct_change=-1, amount=50, turnover_rate=0))
+    add_stock(db, TODAY, "000001", 2, pct=3, amount=None)
+    add_stock(db, TODAY, "000002", 1, pct=None, amount=None)
+    db.commit()
+    calls = []
+
+    def fetch(keyword, **kwargs):
+        calls.append(keyword)
+        return [{"SECURITY_CODE": "000002", "CHG": "7", "TRADING_VOLUMES": "2亿", "TURNOVER_RATE": "5"}], 1
+
+    monkeypatch.setattr(service.prompt_api, "search_all", fetch)
+    closed = datetime(2026, 12, 24, 16, tzinfo=service.SH_TZ)
+    assert service.repair_popularity_quotes(db, TODAY, market_now=closed) == 2
+    assert service.repair_popularity_quotes(db, TODAY, market_now=closed) == 0
+    assert len(calls) == 1 and "000002" in calls[0] and "000001" not in calls[0]
+    first, second = service.get_popularity_overview(db)["stocks"]
+    assert (first["code"], first["rank"], first["pct_change"], first["amount"]) == ("000002", 1, 7, 2e8)
+    assert (second["code"], second["rank"], second["pct_change"], second["amount"], second["turnover_rate"]) == (
+        "000001", 2, 3, 50, 0)

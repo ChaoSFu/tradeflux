@@ -528,6 +528,7 @@ export interface PopularityOverviewResponse {
   history_days: number
   stocks: PopularityStock[]
   sector_groups: PopularitySectorGroup[]
+  quote_coverage?: { total: number; pct_change: number; amount: number; turnover_rate: number }
 }
 
 // ─── 弱转强雷达 ───────────────────────────────────────────────────────────────

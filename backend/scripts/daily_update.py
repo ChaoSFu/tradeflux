@@ -2724,9 +2724,12 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
 
         if run_settled and target_date == current_data_day:
             try:
-                from app.services.popularity_service import sync_popularity_on
-                n = sync_popularity_on(db, target_date)
-                log.info(f"人气榜：{target_date} 写入 {n} 只" if n else f"人气榜：{target_date} 已归档")
+                from app.services.popularity_service import quote_coverage, sync_popularity_on
+                n = sync_popularity_on(db, target_date, market_now=market_now if _market_probed else None)
+                coverage = quote_coverage(db, target_date)
+                total = coverage["total"]
+                log.info(f"人气榜：{target_date} 新归档 {n} 只｜涨跌幅 {coverage['pct_change']}/{total}，"
+                         f"成交额 {coverage['amount']}/{total}，换手率 {coverage['turnover_rate']}/{total}")
             except Exception as e:
                 log.warning(f"人气榜同步失败（保留上次归档）: {e}")
                 db.rollback()
