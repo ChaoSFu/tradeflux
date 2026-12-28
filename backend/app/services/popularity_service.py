@@ -1,12 +1,14 @@
 """按交易日采集东方财富真实人气排名，只读本地快照生成页面数据。"""
 
+import json
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from statistics import median
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..models.app_config import AppConfig
 from ..models.market_index import IndexDailySnapshot
 from ..models.popularity import PopularityArchive, PopularityStockDaily, PopularityStockSectorDaily
 from ..models.sector import Sector
@@ -15,12 +17,14 @@ from . import prompt_api
 from .eastmoney_fetcher import SH_TZ, bar_is_settled
 from .pool_config_service import POPULARITY_DEFAULT, popularity_prompt
 from .popularity_quotes import DailyQuotes, QUOTE_FIELDS, store_missing_quotes
-from .popularity_requests import record_skip, request_status, track_requests
+from .popularity_requests import LIVE_DAILY_LIMIT, record_skip, request_status, track_requests
 from .popularity_sectors import sector_views
 from .trading_calendar import get_trading_days
 
 TOP_LIMIT = 200
 QUOTE_LABELS = "涨跌幅", "成交额", "换手率"
+LIVE_KEY = "popularity:live_snapshot"
+LIVE_START = time(9, 25)  # 09:26 scheduled daily update runs after the opening auction.
 
 
 def complete_rows(rows) -> bool:
@@ -64,6 +68,7 @@ def fetch_popularity_on(day: date, *, market_now: datetime | None = None,
     ds = prompt_api.date_phrase(day)
     keyword = template.replace("{date}", ds)
     items, total = prompt_api.search_all(keyword, page_size=100, max_pages=2)
+    # 盘中与历史仍只认带日期的行情；只有可信的当日收盘可兼容无日期列。
     current_settled = _is_current_settled(day, market_now)
     rows = []
     for item in items:
@@ -97,6 +102,33 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
     template = popularity_prompt(db)
     with track_requests(db, day, "rank"):
         rows = fetch_popularity_on(day, market_now=market_now, template=template)
+    captured_at = datetime.now(timezone.utc)
+    current_settled = _is_current_settled(day, market_now)
+    stocks, members = _snapshot_rows(db, day, rows, captured_at, current=current_settled)
+    if current_settled:
+        db.query(PopularityStockSectorDaily).filter_by(trade_date=day).delete(synchronize_session=False)
+    db.query(PopularityStockDaily).filter_by(date=day).delete(synchronize_session="fetch")
+    db.add_all([*stocks, *members])
+    db.merge(PopularityArchive(date=day, captured_at=captured_at, close_confirmed=current_settled,
+                               source="eastmoney_close" if current_settled else "eastmoney_dated"))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return len(stocks)
+
+
+def _snapshot_rows(db, day, rows, captured_at, *, current):
+    # Do not apply today's classifications when backfilling a historical date.
+    previous_sectors = {r.stock_code: (r.sector_code, r.sector_name) for r in _rankings(db, day)}
+    if not current:
+        stocks = []
+        for row in rows:
+            code, name = previous_sectors.get(row["stock_code"], (None, None))
+            stocks.append(PopularityStockDaily(date=day, sector_code=code, sector_name=name, **{
+                k: v for k, v in row.items() if k not in ("concepts", "industry")}))
+        return stocks, []
     sectors = db.query(Sector).order_by(Sector.is_watched.desc(), Sector.code).all()
     by_id = {s.id: s for s in sectors if s.is_watched}
     by_name: dict[str, Sector] = {}
@@ -105,27 +137,18 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
         if sector.is_watched:
             by_name.setdefault(sector.name, sector)
         by_type.setdefault((sector.sector_type, sector.name), sector)
-    current_settled = _is_current_settled(day, market_now)
-    # 当前主板块与概念字段没有历史日期。历史榜单回填只保留已有归属，不能套用今日关系。
-    primary = (dict(db.query(Stock.code, Stock.primary_sector_id)
-                    .filter(Stock.code.in_([r["stock_code"] for r in rows]))) if current_settled else {})
-    previous_sectors = {r.stock_code: (r.sector_code, r.sector_name)
-                        for r in db.query(PopularityStockDaily).filter_by(date=day)}
-    captured_at = datetime.now(timezone.utc)
-    membership = PopularityStockSectorDaily
-    if current_settled:
-        db.query(membership).filter_by(trade_date=day).delete(synchronize_session=False)
-    db.query(PopularityStockDaily).filter_by(date=day).delete(synchronize_session="fetch")
-    for row in rows:
+    primary = dict(db.query(Stock.code, Stock.primary_sector_id)
+                   .filter(Stock.code.in_([r["stock_code"] for r in rows])))
+    stocks, sector_rows = [], []
+    for raw in rows:
         # 与成交额概览一样，每股只计入一个已关注板块。新面孔复用同批榜单带回的题材信息。
+        row = dict(raw)
         concepts, industry = row.pop("concepts"), row.pop("industry")
         names = [*concepts, industry]
-        sector = (by_id.get(primary.get(row["stock_code"])) or next(
-            (by_name[name] for name in names if name in by_name), None)) if current_settled else None
+        sector = by_id.get(primary.get(row["stock_code"])) or next(
+            (by_name[name] for name in names if name in by_name), None)
         code, name = (sector.code, sector.name) if sector else previous_sectors.get(row["stock_code"], (None, None))
-        db.add(PopularityStockDaily(date=day, sector_code=code, sector_name=name, **row))
-        if not current_settled:
-            continue
+        stocks.append(PopularityStockDaily(date=day, sector_code=code, sector_name=name, **row))
         members = {}
         for kind, labels in (("concept", concepts), ("industry", [industry])):
             for label in dict.fromkeys(n.strip() for n in labels if n and len(n.strip()) <= 150):
@@ -142,16 +165,60 @@ def sync_popularity_on(db: Session, day: date, *, market_now: datetime | None = 
                                  is_primary=True, is_watched=True, source="local_primary")
         # 只标记接口确实给了的归属。没有相应行表示缺失，不代表股票没有题材。
         for key, info in members.items():
-            db.add(membership(trade_date=day, stock_code=row["stock_code"], membership_key=key,
-                              captured_at=captured_at, **info))
-    db.merge(PopularityArchive(date=day, captured_at=captured_at, close_confirmed=current_settled,
-                               source="eastmoney_close" if current_settled else "eastmoney_dated"))
+            sector_rows.append(PopularityStockSectorDaily(trade_date=day, stock_code=row["stock_code"],
+                               membership_key=key, captured_at=captured_at, **info))
+    return stocks, sector_rows
+
+
+def sync_live_popularity(db: Session, day: date, *, market_now: datetime) -> tuple[int, str | None]:
+    """写最新一份临时榜，绝不写入正式榜表。两页齐全后才替换。"""
+    now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
+    if now.date() != day or now.time() < LIVE_START or bar_is_settled(day, now):
+        return 0, "不在当日盘中时段"
+    if has_complete_archive(db, day):
+        return 0, "已有完整归档"
+    quota = request_status(db, day, "live")
+    if quota["blocked"] or quota["remaining"] < 2:
+        return 0, quota["blocked"] or "盘中人气榜剩余分页额度不足"
+    template = popularity_prompt(db)
+    with track_requests(db, day, "live"):
+        rows = fetch_popularity_on(day, template=template)
+    captured_at = datetime.now(timezone.utc)
+    stocks, members = _snapshot_rows(db, day, rows, captured_at, current=True)
+
+    def fields(row):
+        return {c.name: getattr(row, c.name) for c in row.__table__.columns
+                if c.name not in ("id", "date", "trade_date", "captured_at")}
+
+    payload = {"date": day.isoformat(), "captured_at": captured_at.isoformat(),
+               "stocks": [fields(s) for s in stocks], "members": [fields(m) for m in members]}
+    config = db.query(AppConfig).filter_by(key=LIVE_KEY).first()
+    value = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if config is None:
+        db.add(AppConfig(key=LIVE_KEY, value=value))
+    else:
+        config.value = value
+    db.commit()
+    return len(stocks), None
+
+
+def _read_live_popularity(db, as_of):
+    row = db.query(AppConfig.value).filter_by(key=LIVE_KEY).scalar()
+    if not row:
+        return None
     try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    return len(rows)
+        payload = json.loads(row)
+        if payload["date"] != as_of.isoformat():
+            return None
+        captured_at = datetime.fromisoformat(payload["captured_at"])
+        stocks = [PopularityStockDaily(date=as_of, **s) for s in payload["stocks"]]
+        if not complete_rows(stocks):
+            return None
+        return {"captured_at": captured_at, "stocks": stocks,
+                "members": [PopularityStockSectorDaily(trade_date=as_of, captured_at=captured_at, **m)
+                            for m in payload["members"]]}
+    except (ValueError, TypeError, KeyError):
+        return None
 
 
 def quote_coverage(db: Session, day: date) -> dict:
@@ -245,19 +312,20 @@ def _previous_day(db, day):
     return sessions[-1] if sessions else None
 
 
-def get_previous_feedback(db, day, *, details=False, previous_dates=None, settled_only=False):
+def get_previous_feedback(db, day, *, details=False, previous_dates=None, settled_only=False, live_rows=None):
     """与当日榜单有无无关：仅前一交易日完整榜单能定义固定样本。"""
     prev_day = _previous_day(db, day) if previous_dates is None else previous_dates.get(day)
     previous = _rankings(db, prev_day)
     out = {"date": day, "sample_date": prev_day, "effect": None, "rows": []}
     if not complete_rows(previous):
         return out
-    today = _rankings(db, day)
+    today = _rankings(db, day) if live_rows is None else live_rows
     today = today if complete_rows(today) else []
     current = {r.stock_code for r in today}
     archive = db.get(PopularityArchive, day) if settled_only and today else None
     quotes = DailyQuotes(db, day, [r.stock_code for r in previous],
-                        today if not settled_only or (archive and archive.close_confirmed) else ())
+                        today if not settled_only or (archive and archive.close_confirmed) else (),
+                        live=live_rows is not None)
     values, suspended = [], 0
     for r in previous:
         value, source = quotes.resolve(r.stock_code)
@@ -338,17 +406,56 @@ def target_archive_day(db: Session, now: datetime | None = None) -> date | None:
     return archive_date_state(db, now)["target"]
 
 
+def get_dated_popularity(db: Session, as_of: date | None = None, *, now: datetime | None = None):
+    """Page only: select the latest locally known session; reading never triggers a fetch."""
+    now = now or datetime.now(SH_TZ)
+    if now.tzinfo:
+        now = now.astimezone(SH_TZ)
+    today = now.date()
+    live = _read_live_popularity(db, today) if as_of is None or as_of == today else None
+    sessions = recent_sessions(db, today, 10)
+    today_started = now.time() >= LIVE_START and (
+        live is not None or (bool(sessions) and sessions[-1] == today)
+        or db.query(StockDailySnapshot.id).filter_by(date=today).first() is not None)
+    latest = today if today_started else max((d for d in sessions if d < today), default=None)
+    selected = as_of or latest
+    m = PopularityStockDaily
+    dates = {d for (d,) in db.query(m.date).filter(
+        m.date <= (latest or today)).group_by(m.date).having(
+        func.count() == TOP_LIMIT, func.count(func.distinct(m.rank)) == TOP_LIMIT,
+        func.count(func.distinct(m.stock_code)) == TOP_LIMIT,
+        func.min(m.rank) == 1, func.max(m.rank) == TOP_LIMIT)}
+    if latest:
+        dates.add(latest)
+    if not selected or (latest is not None and selected > latest) or selected > today:
+        return {"date": None, "target_date": selected, "latest_date": latest,
+                "available_dates": sorted(dates, reverse=True), "history_days": 0, "stocks": [], "sector_groups": []}
+    allow_live = bool(selected == today and today_started)
+    data = get_popularity_overview(db, as_of=selected, allow_stale=False,
+                                   calendar=sessions if allow_live else None,
+                                   live=live if allow_live else None)
+    if allow_live and data.get("dataset") != "archive":
+        quota = request_status(db, today, "live")
+        archive_request = request_status(db, today, "rank") if bar_is_settled(today, now) else None
+        try:
+            cooldown = prompt_api.rate_limit_status()["cooldown_until"]
+        except (OSError, ValueError, OverflowError):
+            cooldown = None
+        data.update(live_requests=quota["calls"], live_request_limit=LIVE_DAILY_LIMIT, live_cooldown_until=cooldown,
+                    live_status=quota["status"], live_blocked=quota["blocked"],
+                    live_reason=quota["reason"], archive_status=(archive_request or {}).get("status"),
+                    archive_reason=(archive_request or {}).get("reason"),
+                    waiting_close=bar_is_settled(today, now))
+    return {**data, "latest_date": latest, "available_dates": sorted(dates, reverse=True)}
+
+
 def get_popularity_overview(db: Session, *, as_of: date | None = None, now: datetime | None = None,
                             include_stocks: bool = True, allow_stale: bool = True,
                             feedback_details: bool = False, calendar=None, previous_dates=None,
-                            settled_quotes_only: bool = False) -> dict:
+                            settled_quotes_only: bool = False, live=None) -> dict:
     state = archive_date_state(db, now) if as_of is None else {"target": as_of, "cutoff": as_of, "calendar_behind": False}
     target = state["target"]
     limit = target or state["cutoff"]
-    feedback = get_previous_feedback(db, target, details=feedback_details,
-                                     previous_dates=previous_dates, settled_only=settled_quotes_only) if target else None
-    status = {"target_date": target.isoformat() if target else None, "calendar_behind": state["calendar_behind"],
-              "target_feedback": feedback}
     day = None
     # 完整旧榜优先于部分新榜；没有任何完整榜时不把截断快照当作 Top200。
     if target is not None and not allow_stale:
@@ -360,9 +467,20 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
                               func.min(m.rank) == 1, func.max(m.rank) == TOP_LIMIT,
                               func.count(func.distinct(m.stock_code)) == TOP_LIMIT).order_by(m.date.desc()))
         day = next((d for (d,) in candidates if has_complete_archive(db, d)), None)
+    # Exact-date archive always wins. This temporary overlay never enters archive lookups or exports.
+    preview = live if day is None and not allow_stale and target else None
+    if preview:
+        day = target
+    feedback = get_previous_feedback(db, target, details=feedback_details, previous_dates=previous_dates,
+                                     settled_only=settled_quotes_only,
+                                     live_rows=preview["stocks"] if preview else None) if target else None
+    status = {"target_date": target.isoformat() if target else None, "calendar_behind": state["calendar_behind"],
+              "target_feedback": feedback}
     if day is None:
         return {"date": None, **status, "history_days": 0, "stocks": [], "sector_groups": []}
     history = recent_sessions(db, day, 10) if calendar is None else [d for d in calendar if d <= day][-10:]
+    if preview:
+        history = sorted(set(history) | {day})[-10:]
     sessions = history[-5:]
     prev_day = sessions[-2] if len(sessions) > 1 else None
     if previous_dates is not None:
@@ -372,14 +490,17 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
     by_day = defaultdict(list)
     for r in rows:
         by_day[r.date].append(r)
+    if preview:
+        by_day[day] = preview["stocks"]
     complete_days = {d for d, group in by_day.items() if complete_rows(group)}
     history_days = len(complete_days)
     previous = {r.stock_code: r.rank for r in by_day[prev_day]} if prev_day in complete_days else None
     appearances = Counter(r.stock_code for r in rows if r.date in complete_days)
-    current = [r for r in rows if r.date == day]
-    archive = db.get(PopularityArchive, day)
+    current = by_day[day]
+    archive = None if preview else db.get(PopularityArchive, day)
     daily = DailyQuotes(db, day, [r.stock_code for r in current],
-                        current if not settled_quotes_only or (archive and archive.close_confirmed) else ())
+                        current if not settled_quotes_only or (archive and archive.close_confirmed) else (),
+                        live=bool(preview))
     stocks = []
     for r in current:
         prev_rank = (previous or {}).get(r.stock_code)
@@ -404,7 +525,7 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
         stocks.append(s)
     views = sector_views(db, day, sessions, by_day, complete_days, stocks, history,
                          include_migration_codes=feedback_details, verify_previous=previous_dates is not None,
-                         previous_date=prev_day)
+                         previous_date=prev_day, live_members=preview["members"] if preview else None)
     coverage = {"total": len(stocks), **{
         field: sum(s[field] is not None for s in stocks) for field in QUOTE_FIELDS
     }}
@@ -435,6 +556,8 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
                                     key=lambda g: g["migration"]["weight_change"])),
         }
     return {"date": day.isoformat(), **status,
+            "dataset": "intraday" if preview else "archive",
+            "captured_at": preview["captured_at"] if preview else archive.captured_at if archive else None,
             "previous_date": prev_day.isoformat() if prev_day else None,
             "close_confirmed": archive.close_confirmed if archive else None,
             "history_days": history_days, "stocks": stocks if include_stocks else [],

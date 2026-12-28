@@ -520,7 +520,7 @@ export function DataUpdateMenu({ onRequestLogin }: { onRequestLogin: () => void 
             isDone={updateStatus?.status === 'done'}
             isError={updateStatus?.status === 'error'}
             onTrigger={handleUpdate}
-            description="选股 API 获取候选股 → K线计算 → 更新强势池 → 刷新板块统计 → 写入复盘 → 大盘趋势数据同步 → 涨停明细归档 → 弱转强雷达板块快照/候选池发现/候选状态刷新。每日收盘后运行。"
+            description="更新股票、板块统计和复盘。人气榜随任务更新：盘中取临时快照，收盘归档；若额度不足或接口冷却则跳过。"
             estimatedTime={estimateFor('daily_update')}
             locked={!isLoggedIn}
             onLockedClick={requestLogin}

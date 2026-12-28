@@ -1,8 +1,8 @@
 import client from './client'
 import type { PopularityOverviewResponse, PopularityStock } from '@/types'
 
-export const fetchPopularityOverview = () =>
-  client.get<PopularityOverviewResponse>('/popularity/overview').then((r) => r.data)
+export const fetchPopularityOverview = (asOf?: string) =>
+  client.get<PopularityOverviewResponse>('/popularity/overview', { params: { as_of: asOf } }).then((r) => r.data)
 
 type PopularitySummary = Pick<PopularityOverviewResponse, 'date' | 'effects' | 'new_count' | 'exit_count' | 'close_confirmed' | 'target_feedback' | 'core_premium' | 'sector_moves'>
 

@@ -12,7 +12,7 @@ QUOTE_FIELDS = {"amount": "TRADING_VOLUMES", "pct_change": "CHG", "turnover_rate
 
 
 class DailyQuotes:
-    def __init__(self, db, day, codes, archive_rows=()):
+    def __init__(self, db, day, codes, archive_rows=(), *, live=False):
         self.rows = {r.stock_code: r for r in archive_rows}
         self.snapshots, self.facts, self.large, self.outcomes, self.partial, self.suspended = {}, {}, {}, {}, {}, set()
         if not codes:
@@ -20,10 +20,11 @@ class DailyQuotes:
         self.suspended = {code for (code,) in db.query(Stock.code).join(
             StockSuspensionDay, StockSuspensionDay.stock_id == Stock.id
         ).filter(Stock.code.in_(codes), StockSuspensionDay.date == day)}
-        self.snapshots = dict(db.query(Stock.code, StockDailySnapshot)
-                              .join(Stock, StockDailySnapshot.stock_id == Stock.id)
-                              .filter(Stock.code.in_(codes), StockDailySnapshot.date == day,
-                                      StockDailySnapshot.is_settled.is_(True)))
+        self.live = live
+        snapshots = db.query(Stock.code, StockDailySnapshot).join(
+            Stock, StockDailySnapshot.stock_id == Stock.id
+        ).filter(Stock.code.in_(codes), StockDailySnapshot.date == day)
+        self.snapshots = dict(snapshots if live else snapshots.filter(StockDailySnapshot.is_settled.is_(True)))
         self.facts = {r.stock_code: r for r in db.query(StockDayFact).filter(
             StockDayFact.stock_code.in_(codes), StockDayFact.trade_date == day, StockDayFact.settled.is_(True))}
         self.large = {r.stock_code: r for r in db.query(LargeCapMarketDaily).join(
@@ -41,20 +42,23 @@ class DailyQuotes:
     def resolve(self, code):
         """已验证的本地终值优先；原始榜单是兜底，来源按字段记录。"""
         values, sources = {}, {}
+        sources_order = (("snapshot", self.snapshots), ("stock_day_fact", self.facts),
+                         ("large_cap", self.large), ("cohort", self.outcomes), ("popularity_quote", self.partial))
+        rank_source = ("live_ranking" if self.live else "ranking", self.rows)
+        priority = (rank_source, *sources_order) if self.live else (*sources_order, rank_source)
         for field in QUOTE_FIELDS:
             values[field] = None
             if code in self.suspended:
                 continue
-            for name, table in (("snapshot", self.snapshots), ("stock_day_fact", self.facts),
-                                ("large_cap", self.large), ("cohort", self.outcomes),
-                                ("popularity_quote", self.partial), ("ranking", self.rows)):
+            for name, table in priority:
                 value = prompt_api.cn_number(getattr(table.get(code), field, None))
                 if value is None:
                     continue
                 if field == "amount" and name in ("stock_day_fact", "large_cap"):
                     value *= 1e8
                 values[field] = value
-                sources[field] = name
+                sources[field] = ("intraday_snapshot" if self.live and name == "snapshot"
+                                  and not self.snapshots[code].is_settled else name)
                 break
         return values, sources
 

@@ -450,6 +450,90 @@ def test_archive_uses_two_pages_and_never_persists_failed_second_page(db, monkey
     assert calls == [1, 2, 1, 2]
 
 
+def test_dated_overview_uses_live_top200_only_for_today_and_keeps_archives_separate(db, monkeypatch):
+    import httpx
+    from app.services import popularity_requests as ledger
+
+    clock = datetime(2026, 12, 24, 10, tzinfo=service.SH_TZ)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
+    monkeypatch.setattr(ledger, "datetime", FrozenClock)
+    monkeypatch.setattr(service, "datetime", FrozenClock)
+    complete(db, DAYS[-2])
+    db.add(Sector(code="BK0001", name="机器人概念", sector_type="concept", is_watched=True))
+    db.commit()
+    rows, calls = upstream_rows(), []
+    fail = False
+
+    def post(url, *, json, **kwargs):
+        page = json["pageNo"]
+        calls.append(page)
+        req = httpx.Request("POST", url)
+        if fail and page == 2:
+            return httpx.Response(502, request=req)
+        return httpx.Response(200, request=req, json={"data": {"result": {
+            "total": 200, "dataList": rows[(page - 1) * 100:page * 100]}}})
+
+    monkeypatch.setattr(service.prompt_api.httpx, "post", post)
+    pre = service.get_dated_popularity(db, now=clock.replace(hour=9, minute=24))
+    assert pre["date"] == DAYS[-2].isoformat()
+    pending = service.get_dated_popularity(db, now=clock)
+    assert pending["date"] is None and pending["latest_date"] == TODAY
+    assert pending["available_dates"][:2] == [TODAY, DAYS[-2]]
+    assert calls == []
+
+    assert service.sync_live_popularity(db, TODAY, market_now=clock) == (200, None)
+    assert calls == [1, 2] and ledger.request_status(db, TODAY, "rank")["calls"] == 0
+    assert not service.has_complete_archive(db, TODAY)
+    assert service.get_popularity_overview(db, as_of=TODAY, allow_stale=False)["date"] is None
+    overview = service.get_dated_popularity(db, now=clock)
+    assert overview["date"] == TODAY.isoformat() and overview["dataset"] == "intraday"
+    assert overview["stocks"][0]["pct_change"] == 2 and overview["stocks"][0]["quote_sources"]["pct_change"] == "live_ranking"
+    assert overview["captured_at"] == clock and overview["live_requests"] == 2
+    assert overview["sector_views"]["concept"]["classified"] == 200
+    assert service.get_dated_popularity(db, DAYS[-2], now=clock)["dataset"] == "archive"
+    assert service.get_dated_popularity(db, DAYS[-3], now=clock)["date"] is None
+    assert service.sync_live_popularity(db, TODAY, market_now=clock)[0] == 0  # repeat click <5 min
+    assert calls == [1, 2]
+
+    clock += timedelta(minutes=5)
+    fail = True
+    rows[-1][f"CHG{{{TODAY}}}"] = "12"
+    with pytest.raises(service.prompt_api.PromptError, match="第 2 页失败"):
+        service.sync_live_popularity(db, TODAY, market_now=clock)
+    assert calls == [1, 2, 1, 2]
+    overview = service.get_dated_popularity(db, now=clock)
+    assert overview["dataset"] == "intraday" and overview["live_status"] == "failed"
+    assert overview["stocks"][0]["pct_change"] == 2
+    assert ledger.request_status(db, TODAY, "live")["calls"] == 4
+
+    clock = clock.replace(hour=15, minute=15)
+    assert service.get_dated_popularity(db, now=clock)["waiting_close"]
+    fail = False
+    assert service.sync_popularity_on(db, TODAY, market_now=clock) == 200
+    assert service.get_dated_popularity(db, now=clock)["dataset"] == "archive"
+    assert calls == [1, 2, 1, 2, 1, 2]
+    assert ledger.request_status(db, TODAY, "rank")["calls"] == 2
+    assert service.get_dated_popularity(db, now=clock + timedelta(days=1, hours=2))["latest_date"] == TODAY
+
+
+def test_live_quota_blocks_before_sending_if_two_pages_cannot_fit(db, monkeypatch):
+    from app.services import popularity_requests as ledger
+
+    now = datetime.now(service.SH_TZ)
+    day = now.date()
+    db.add(PopularityRequestDaily(trade_date=day, kind="live", calls=7, window_calls=7,
+                                  last_sent_at=now - timedelta(minutes=10), status="failed"))
+    db.commit()
+    monkeypatch.setattr(service.prompt_api.httpx, "post", lambda *a, **kw: pytest.fail("not enough quota"))
+    assert service.sync_live_popularity(db, day, market_now=now.replace(hour=10))[0] == 0
+    assert ledger.request_status(db, day, "rank")["remaining"] == 2
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_quote_budget_survives_rerun_and_never_touches_shared_facts(db, monkeypatch, fails):
     import httpx

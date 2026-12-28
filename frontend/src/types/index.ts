@@ -570,6 +570,19 @@ export interface PopularityEffect {
 export interface PopularityOverviewResponse {
   date: string | null
   target_date: string | null
+  latest_date?: string | null
+  available_dates?: string[]
+  dataset?: 'intraday' | 'archive'
+  captured_at?: string | null
+  waiting_close?: boolean
+  live_requests?: number
+  live_request_limit?: number
+  live_status?: string | null
+  live_reason?: string | null
+  live_blocked?: string | null
+  live_cooldown_until?: string | null
+  archive_status?: string | null
+  archive_reason?: string | null
   previous_date?: string | null
   close_confirmed?: boolean | null
   calendar_behind?: boolean

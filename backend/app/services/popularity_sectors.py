@@ -136,8 +136,13 @@ def _relative_moves(db, day, sessions, index_codes, stock_codes):
 
 
 def sector_views(db, day, sessions, by_day, complete_days, stocks, strength_sessions=(), *,
-                 include_migration_codes=False, verify_previous=False, previous_date=None):
+                 include_migration_codes=False, verify_previous=False, previous_date=None, live_members=None):
     concept_rows = memberships(db, sessions)
+    if live_members is not None:
+        concept_rows[day].clear()
+        for member in live_members:
+            if member.sector_type == "concept" and member.source == "ranking":
+                concept_rows[day][member.stock_code].append(member)
     index_codes = ({s["sector_code"] for s in stocks if s["sector_code"]}
                    | {r.sector_code for rows in concept_rows[day].values() for r in rows if r.sector_code})
     index = dict(db.query(SectorIndexDaily.sector_code, SectorIndexDaily.pct_change).filter(

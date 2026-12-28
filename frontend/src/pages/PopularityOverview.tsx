@@ -11,13 +11,21 @@ import {
 import type { PopularityStock } from '@/types'
 
 const FILTERS = ['全部', 'Top20', 'Top50', '新进', '持续活跃'] as const
+const shTime = (iso: string) => new Date(iso).toLocaleTimeString('zh-CN', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+})
 
 export default function PopularityOverview() {
   const navigate = useNavigate()
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['popularity-overview'],
-    queryFn: fetchPopularityOverview,
+  const [selectedDate, setSelectedDate] = useState('')
+  const { data, isLoading, isError, isFetching, refetch } = useQuery({
+    queryKey: ['popularity-overview', selectedDate],
+    queryFn: () => fetchPopularityOverview(selectedDate || undefined),
   })
+  // Keep the picker available while a specific historical date is loading.
+  const [dateOptions, setDateOptions] = useState<string[]>([])
+  const available = data?.available_dates ?? dateOptions
+  const options = selectedDate && !available.includes(selectedDate) ? [selectedDate, ...available] : available
   const [sortKey, setSortKey] = useState<PopularitySortKey>('popularity')
   const [expandedSector, setExpandedSector] = useState<string | null>(null)
   const [modeSelection, setMode] = useState<'concept' | 'primary' | null>(null)
@@ -32,14 +40,26 @@ export default function PopularityOverview() {
   const stocksByCode = useMemo(() => new Map((data?.stocks ?? []).map(s => [s.code, s])), [data])
   const stockByCode = useMemo(() => new Map((data?.stocks ?? []).map((s) => [s.code, s.metrics])), [data])
   const onClickStock = (code: string) => navigate(`/stocks/${code}`)
+  const datePicker = <div className="flex flex-wrap items-center gap-2">
+    <select aria-label="人气榜交易日" value={selectedDate}
+      onChange={e => { setDateOptions(options); setSelectedDate(e.target.value); setExpandedSector(null) }}
+      className="rounded border border-bg-border bg-bg-elevated px-2 py-1 text-xs">
+      <option value="">最新交易日{data?.latest_date ? ` · ${data.latest_date}` : ''}</option>
+      {options.map(d => <option key={d} value={d}>{d}</option>)}
+    </select>
+    <button type="button" disabled={isFetching} onClick={() => refetch()}
+      className="rounded border border-bg-border px-2 py-1 text-xs text-text-secondary disabled:opacity-50">刷新显示</button>
+  </div>
 
-  if (isLoading) return <LoadingSpinner />
+  if (isLoading) return <Card title="人气股概览" action={datePicker}><LoadingSpinner /></Card>
   if (isError || !data) {
-    return <div className="card p-8 text-center text-text-muted text-sm">
+    return <Card title="人气股概览" action={datePicker}><div className="p-8 text-center text-text-muted text-sm">
       {isError ? '人气榜读取失败，请刷新重试' : '暂无人气榜数据'}
-    </div>
+    </div></Card>
   }
 
+  const intraday = data.dataset === 'intraday'
+  const pctLabel = data.date ? `${data.date.slice(5)} 涨幅` : '当日涨幅'
   const expandedGroup = groups.find((g) => g.code === expandedSector)
   const coverage = data.quote_coverage
   const feedback = data.target_feedback
@@ -58,16 +78,30 @@ export default function PopularityOverview() {
   })
   return (
     <div className="space-y-4 animate-fade-in">
-      <Card title="基础数据概览">
+      <Card title="基础数据概览" action={datePicker}>
         {data.target_date && data.date !== data.target_date && <p role="status" className="mb-2 text-xs text-warn">
-          {data.target_date} 的完整榜单未归档。{data.date ? `榜单与板块明细展示 ${data.date}。` : '暂无完整榜单可展示。'}
+          {data.target_date} 暂无完整榜单。{data.waiting_close ? '等待收盘归档。' :
+            data.target_date === data.latest_date ? '交易时段可运行「每日数据更新」获取盘中快照。' : ''}
+          可切换到历史日期，本页不会用旧榜冒充当天数据。
         </p>}
+        {intraday && <p role="status" className="mb-2 text-xs text-accent">
+          {data.waiting_close ? '等待收盘归档 · 保留最后一份盘中快照' : '盘中快照 · 随每日数据更新任务刷新'}
+          {data.captured_at && ` · 采集于北京时间 ${shTime(data.captured_at)}`}
+          {!data.waiting_close && data.live_request_limit != null && ` · 盘中已发 ${data.live_requests ?? 0}/${data.live_request_limit} 页`}
+        </p>}
+        {data.live_cooldown_until && <p role="status" className="mb-2 text-xs text-warn">
+          东方财富选股接口冷却中，预计北京时间 {shTime(data.live_cooldown_until)} 后恢复；页面刷新不会发起选股请求。
+        </p>}
+        {!data.live_cooldown_until && data.live_blocked && !data.waiting_close &&
+          <p role="status" className="mb-2 text-xs text-text-muted">{data.live_blocked}，不会重复请求。</p>}
+        {!data.live_cooldown_until && (data.waiting_close ? data.archive_status : data.live_status) === 'failed' &&
+          <p role="status" className="mb-2 text-xs text-warn">最近一次{data.waiting_close ? '收盘归档' : '盘中'}更新失败；未替换已有快照。</p>}
         {data.calendar_behind && <p role="status" className="mb-2 text-xs text-warn">
           交易日历滞后。{!data.target_date && '目标交易日暂未确认，以下仅展示既有归档。'}
         </p>}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {[
-            ['归档日期', data.date ?? '—'], ['上榜只数', data.stocks.length],
+            ['榜单日期', data.date ?? data.target_date ?? '—'], ['上榜只数', data.date ? data.stocks.length : '—'],
             ['已知成交额', `${yi(data.total_amount ?? null)} · ${coverage?.amount ?? 0}/${data.stocks.length} 只`],
             ['较上一交易日', data.new_count == null ? '未知' : `新进 ${data.new_count} · 退出 ${data.exit_count}`],
           ].map(([label, value]) => (
@@ -76,12 +110,12 @@ export default function PopularityOverview() {
             </div>
           ))}
         </div>
-        {data.date && data.close_confirmed !== true && <p className="mt-2 text-xs text-text-muted">
+        {data.date && !intraday && data.close_confirmed !== true && <p className="mt-2 text-xs text-text-muted">
           {data.archive_source === 'eastmoney_dated' ? '历史日期已由排名字段验证；未在当日确认收盘采集。' : '该归档未记录收盘采集确认。'}
         </p>}
       </Card>
       <Card title="人气股赚钱效应">
-        <p className="mb-2 text-xs text-text-muted">Top 梯队取归档日 {data.date ?? '—'}。昨榜反馈取 {feedback?.date ?? '未确认日期'} 的行情，
+        <p className="mb-2 text-xs text-text-muted">Top 梯队取榜单日 {data.date ?? '—'}。昨榜反馈取 {feedback?.date ?? '未确认日期'} 的行情，
           固定跟踪 {feedback?.sample_date ?? '上一交易日'} 完整名单；停牌和缺失不算平盘。</p>
         {data.core_premium != null && <p className="mb-2 text-xs text-text-secondary">
           核心人气溢价（Top20 − Top200） {data.core_premium > 0 ? '+' : ''}{data.core_premium.toFixed(2)} 个百分点
@@ -128,7 +162,7 @@ export default function PopularityOverview() {
       >
         <p className="text-xs text-text-muted mb-2">
           {data.date ?? '—'} · 归类 {view?.classified ?? 0}/{data.stocks.length} ·
-          {mode === 'concept' ? '同股可归属多个题材，数量与金额不可跨题材相加' : '按归档主板块，每股只计一次'}
+          {mode === 'concept' ? '同股可归属多个题材，数量与金额不可跨题材相加' : '按榜单主板块，每股只计一次'}
         </p>
         {mode === 'concept' && !view?.classified && data.date && <p className="mb-2 text-xs text-warn">
           该日无可用概念归属快照，可切换「主板块」查看。
@@ -160,6 +194,7 @@ export default function PopularityOverview() {
           group={expandedGroup}
           stocks={expandedGroup.member_codes.map(code => stocksByCode.get(code)).filter((s): s is PopularityStock => !!s)}
           stockByCode={stockByCode}
+          pctLabel={pctLabel}
           onClose={() => setExpandedSector(null)}
           onClickStock={onClickStock}
         />
@@ -179,9 +214,9 @@ export default function PopularityOverview() {
           <p className="text-xs text-text-muted mb-2">近 5 个交易日已归档 {data.history_days} 天，未确认的历史指标显示 —</p>
         )}
         <div className="max-h-[560px] overflow-y-auto">
-          {visible.length ? <StockDetailTable stocks={visible} stockByCode={stockByCode} showSector showPopularity onClickStock={onClickStock} />
+          {visible.length ? <StockDetailTable stocks={visible} stockByCode={stockByCode} showSector showPopularity pctLabel={pctLabel} onClickStock={onClickStock} />
             : <p className="py-4 text-center text-xs text-text-muted">
-              {filter === '新进' && data.new_count == null ? '上一交易日无完整榜单' :
+              {!data.date ? '所选日期暂无完整榜单' : filter === '新进' && data.new_count == null ? '上一交易日无完整榜单' :
                 filter === '持续活跃' && data.history_days < 5 ? '近五个交易日归档不足' : '没有符合条件的股票'}
             </p>}
         </div>

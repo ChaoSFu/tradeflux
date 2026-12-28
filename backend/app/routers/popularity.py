@@ -4,14 +4,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..services.popularity_service import get_popularity_overview, get_popularity_stock
+from ..services.popularity_service import get_dated_popularity, get_popularity_overview, get_popularity_stock
 
 router = APIRouter(prefix="/popularity", tags=["popularity"])
 
 
 @router.get("/overview")
-def popularity_overview(db: Session = Depends(get_db)):
-    return get_popularity_overview(db)
+def popularity_overview(as_of: date | None = None, db: Session = Depends(get_db)):
+    return get_dated_popularity(db, as_of)
 
 
 @router.get("/summary")

@@ -2527,7 +2527,7 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
         # 人气榜优先于可选的收尾补数；核心候选池及当日K线此时已完成。
         if run_settled and target_date == current_data_day:
             try:
-                from app.services.popularity_service import has_complete_archive, sync_popularity_on
+                from app.services.popularity_service import sync_popularity_on
                 n = sync_popularity_on(db, target_date, market_now=market_now if _market_probed else None)
                 log.info(f"人气榜：{target_date} 新归档 {n} 只")
             except Exception as e:
@@ -2758,6 +2758,24 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
                 log.warning(f"人气榜补行情失败（不改榜单）: {e}")
                 db.rollback()
             log.lap("人气行情覆盖")
+
+        # Live is optional and runs after the existing stockwork. Its daily ledger
+        # is separate from the two pages reserved for final close archiving.
+        if not run_settled and session_today and target_date == current_data_day:
+            try:
+                from app.services.popularity_service import sync_live_popularity
+                remaining = (_prompt_api.task_left() or 0) - (0 if skip_boards else 4)
+                if remaining < 2:
+                    log.info(f"人气榜：{target_date} 盘中更新跳过（任务余量不足，未发请求）")
+                else:
+                    n, reason = sync_live_popularity(db, target_date, market_now=market_now)
+                    log.info(f"人气榜：{target_date} " + (f"盘中快照更新 {n} 只" if n else f"跳过（{reason}，未发请求）"))
+            except Exception as e:
+                message = f"人气榜 {target_date} 盘中更新失败（保留上次同日快照）：{e}"
+                api_warnings.append(message)
+                log.warning(message)
+                db.rollback()
+            log.lap("人气榜盘中")
 
         _pt = _prompt_api.task_status()
         if _pt and _pt["refused"]:

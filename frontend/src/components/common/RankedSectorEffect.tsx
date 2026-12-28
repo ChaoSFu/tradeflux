@@ -249,7 +249,7 @@ const MAX_VISIBLE_SECTORS = 4
  *  仅用 showSector 控制是否多展示一列板块归属——同强势股概览/活跃股池，展示该股票
  *  全部所属板块（Stock.sectors），而非成交额概览自己的单一板块归属字段。 */
 export function StockDetailTable({
-  stocks, stockByCode, showSector, showPopularity, onClickStock, coreLabels, coreStrength,
+  stocks, stockByCode, showSector, showPopularity, onClickStock, coreLabels, coreStrength, pctLabel = '今日涨幅',
 }: {
   stocks: RankedStock[]
   stockByCode: ReadonlyMap<string, RankedStockMetrics>
@@ -258,6 +258,7 @@ export function StockDetailTable({
   onClickStock: (code: string) => void
   coreLabels?: Record<string, string[]>
   coreStrength?: Record<string, Partial<Record<5 | 10, number>>>
+  pctLabel?: string
 }) {
   const [sortKey, setSortKey] = useState<TurnoverStockSortKey | null>(showPopularity ? 'rank' : null)
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(showPopularity ? 'asc' : 'desc')
@@ -298,7 +299,7 @@ export function StockDetailTable({
             <SortTh label="龙头分"   col="leader_score"    sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
             <SortTh label="风险分"   col="risk_score"      sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
             <SortTh label="成交额"   col="amount"          sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-2" />
-            <SortTh label="今日涨幅" col="pct_change"      sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-3" />
+            <SortTh label={pctLabel} col="pct_change"      sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-3" />
             <SortTh label="换手率"   col="turnover_rate"   sortKey={sortKey} sortDir={sortDir} onSort={handleSort} className="px-3" />
           </tr>
         </thead>
@@ -392,7 +393,7 @@ export function StockDetailTable({
  *  （成员表按代码合并 Stock 强势股字段——连板/涨停/涨幅/龙头分/风险分，仅曾进入强势股池
  *  /涨跌停名单的股票才有，缺失显示 —；列头可点击排序，交互同 SectorSection）。 */
 export function SectorDetailPanel({
-  group, stocks, tagData, stockByCode, onClose, onClickStock,
+  group, stocks, tagData, stockByCode, onClose, onClickStock, pctLabel,
 }: {
   group: RankedSectorGroup
   stocks: RankedStock[]
@@ -400,6 +401,7 @@ export function SectorDetailPanel({
   stockByCode: ReadonlyMap<string, RankedStockMetrics>
   onClose: () => void
   onClickStock: (code: string) => void
+  pctLabel?: string
 }) {
   const accentColor = BIAS_ACCENT[group.bias]
   const leader = stocks[0]
@@ -488,6 +490,7 @@ export function SectorDetailPanel({
           </div>
         )}
         <StockDetailTable stocks={stocks} stockByCode={stockByCode} showSector showPopularity={isPopularity}
+          pctLabel={pctLabel}
           coreLabels={'core_labels' in group ? group.core_labels : undefined}
           coreStrength={'core_strength' in group ? group.core_strength : undefined} onClickStock={onClickStock} />
       </div>
