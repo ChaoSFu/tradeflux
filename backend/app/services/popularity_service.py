@@ -38,14 +38,14 @@ def has_complete_archive(db: Session, day: date) -> bool:
     return complete_rows(rows)
 
 
-def _quote_values(item: dict, day: date, current_settled: bool) -> dict:
+def _quote_values(item: dict, day: date, allow_undated: bool) -> dict:
     values = {}
     for name, key in QUOTE_FIELDS.items():
         dated = prompt_api._dated(item, key, day)
         value = prompt_api.cn_number(dated)
         has_dated_column = any(col.startswith(key) and "{" in col for col in item)
-        if value is None and current_settled and not has_dated_column:
-            # 最新交易日的选股结果可能只发无日期列。跨日历史仍只认带日期的数据。
+        if value is None and allow_undated and not has_dated_column:
+            # 最新交易日的选股结果可能只发无日期列。历史仍只认带日期的数据。
             value = prompt_api.cn_number(item.get(key))
         values[name] = value
     return values
@@ -64,24 +64,30 @@ def _quote_keyword(day: date) -> str:
 
 
 def fetch_popularity_on(day: date, *, market_now: datetime | None = None,
-                        template: str = POPULARITY_DEFAULT) -> list[dict]:
+                        template: str = POPULARITY_DEFAULT, live: bool = False) -> list[dict]:
     ds = prompt_api.date_phrase(day)
     keyword = template.replace("{date}", ds)
     items, total = prompt_api.search_all(keyword, page_size=100, max_pages=2)
-    # 盘中与历史仍只认带日期的行情；只有可信的当日收盘可兼容无日期列。
+    now = (market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now) if market_now else None
+    live_now = live and now is not None and now.date() == day and LIVE_START <= now.time() < time(15)
     current_settled = _is_current_settled(day, market_now)
+    daily_fields = tuple(f"{field}{{" for field in QUOTE_FIELDS.values())
+    suffix = f"{{{day}}}"
     rows = []
     for item in items:
         rank = prompt_api.cn_number(item.get(f"GUBA_TOP_REAL_TIME{{{day}}}"))
         code = str(item.get("SECURITY_CODE") or "").strip()
         if rank is None or not rank.is_integer() or len(code) != 6 or not code.isascii() or not code.isdigit():
             raise prompt_api.PromptError(f"{day} 人气名次或股票代码缺失，整批跳过")
+        # 排名明确属于今天且市场时钟可信，才兼容同一响应里的无日期实时列。
+        # 如果任一行情字段显式带了别的日期，不推断其它无日期字段也属于今天。
+        live_undated = live_now and all(key.endswith(suffix) for key in item if key.startswith(daily_fields))
         rows.append({
             "stock_code": code,
             "stock_name": str(item.get("SECURITY_SHORT_NAME") or code).strip() or code,
             "market": item.get("MARKET_SHORT_NAME"),
             "rank": int(rank),
-            **_quote_values(item, day, current_settled),
+            **_quote_values(item, day, current_settled or live_undated),
             "industry": str(item.get("INDUSTRY") or "").strip(),
             "concepts": prompt_api._style_concepts(item.get("STYLE_CONCEPT")) or [],
         })
@@ -170,7 +176,9 @@ def _snapshot_rows(db, day, rows, captured_at, *, current):
     return stocks, sector_rows
 
 
-def sync_live_popularity(db: Session, day: date, *, market_now: datetime) -> tuple[int, str | None]:
+def sync_live_popularity(db: Session, day: date, *, market_now: datetime,
+                         market_verified: bool = False, quote_rows=None, recall_rows=None,
+                         coverage=None) -> tuple[int, str | None]:
     """写最新一份临时榜，绝不写入正式榜表。两页齐全后才替换。"""
     now = market_now.astimezone(SH_TZ) if market_now.tzinfo else market_now
     if now.date() != day or now.time() < LIVE_START or bar_is_settled(day, now):
@@ -182,7 +190,8 @@ def sync_live_popularity(db: Session, day: date, *, market_now: datetime) -> tup
         return 0, quota["blocked"] or "盘中人气榜剩余分页额度不足"
     template = popularity_prompt(db)
     with track_requests(db, day, "live"):
-        rows = fetch_popularity_on(day, template=template)
+        rows = fetch_popularity_on(day, market_now=now if market_verified else None, template=template, live=True)
+    reused = _live_reuse(rows, day, quote_rows or {}, recall_rows or {}, market_verified=market_verified)
     captured_at = datetime.now(timezone.utc)
     stocks, members = _snapshot_rows(db, day, rows, captured_at, current=True)
 
@@ -191,7 +200,7 @@ def sync_live_popularity(db: Session, day: date, *, market_now: datetime) -> tup
                 if c.name not in ("id", "date", "trade_date", "captured_at")}
 
     payload = {"date": day.isoformat(), "captured_at": captured_at.isoformat(),
-               "stocks": [fields(s) for s in stocks], "members": [fields(m) for m in members]}
+               "stocks": [fields(s) for s in stocks], "members": [fields(m) for m in members], "reused": reused}
     config = db.query(AppConfig).filter_by(key=LIVE_KEY).first()
     value = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     if config is None:
@@ -199,7 +208,39 @@ def sync_live_popularity(db: Session, day: date, *, market_now: datetime) -> tup
     else:
         config.value = value
     db.commit()
+    if coverage is not None:
+        counts = Counter(k for r in rows for k in QUOTE_FIELDS if r[k] is not None)
+        coverage.update({k: counts[k] for k in QUOTE_FIELDS},
+                        reused_quotes=sum(bool(entry["quotes"]) for entry in reused.values()),
+                        reused_metrics=sum(bool(entry["metrics"]) for entry in reused.values()))
     return len(stocks), None
+
+
+def _live_reuse(rows, day, quote_rows, recall_rows, *, market_verified):
+    """Only reuse same-session results already acquired by this update, never fetch."""
+    out = {}
+    for row in rows:
+        code = row["stock_code"]
+        existing = quote_rows.get(code, {})
+        recall = recall_rows.get(code, {})
+        quotes, metrics = {}, {}
+        for source, facts in (("daily_update_quote", existing), ("core_recall", recall)):
+            if facts.get("data_date") != day:
+                continue
+            for field in QUOTE_FIELDS:
+                # These two current-value sources can include fields without dates.
+                if not market_verified and field not in facts.get("dated_quotes", ()):
+                    continue
+                value = prompt_api.cn_number(facts.get(field))
+                if row[field] is None and field not in quotes and value is not None:
+                    quotes[field] = {"value": value, "source": source}
+            for key, raw in facts.get("metrics", {}).items():
+                value = prompt_api.cn_number(raw)
+                if value is not None:
+                    metrics.setdefault(key, value)
+        if quotes or metrics:
+            out[code] = {"quotes": quotes, "metrics": metrics}
+    return out
 
 
 def _read_live_popularity(db, as_of):
@@ -214,7 +255,7 @@ def _read_live_popularity(db, as_of):
         stocks = [PopularityStockDaily(date=as_of, **s) for s in payload["stocks"]]
         if not complete_rows(stocks):
             return None
-        return {"captured_at": captured_at, "stocks": stocks,
+        return {"captured_at": captured_at, "stocks": stocks, "reused": payload.get("reused", {}),
                 "members": [PopularityStockSectorDaily(trade_date=as_of, captured_at=captured_at, **m)
                             for m in payload["members"]]}
     except (ValueError, TypeError, KeyError):
@@ -312,7 +353,8 @@ def _previous_day(db, day):
     return sessions[-1] if sessions else None
 
 
-def get_previous_feedback(db, day, *, details=False, previous_dates=None, settled_only=False, live_rows=None):
+def get_previous_feedback(db, day, *, details=False, previous_dates=None, settled_only=False,
+                          live_rows=None, live_reused=None):
     """与当日榜单有无无关：仅前一交易日完整榜单能定义固定样本。"""
     prev_day = _previous_day(db, day) if previous_dates is None else previous_dates.get(day)
     previous = _rankings(db, prev_day)
@@ -325,7 +367,7 @@ def get_previous_feedback(db, day, *, details=False, previous_dates=None, settle
     archive = db.get(PopularityArchive, day) if settled_only and today else None
     quotes = DailyQuotes(db, day, [r.stock_code for r in previous],
                         today if not settled_only or (archive and archive.close_confirmed) else (),
-                        live=live_rows is not None)
+                        live=live_rows is not None, reused=live_reused)
     values, suspended = [], 0
     for r in previous:
         value, source = quotes.resolve(r.stock_code)
@@ -473,7 +515,8 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
         day = target
     feedback = get_previous_feedback(db, target, details=feedback_details, previous_dates=previous_dates,
                                      settled_only=settled_quotes_only,
-                                     live_rows=preview["stocks"] if preview else None) if target else None
+                                     live_rows=preview["stocks"] if preview else None,
+                                     live_reused=preview.get("reused") if preview else None) if target else None
     status = {"target_date": target.isoformat() if target else None, "calendar_behind": state["calendar_behind"],
               "target_feedback": feedback}
     if day is None:
@@ -495,12 +538,12 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
     complete_days = {d for d, group in by_day.items() if complete_rows(group)}
     history_days = len(complete_days)
     previous = {r.stock_code: r.rank for r in by_day[prev_day]} if prev_day in complete_days else None
-    appearances = Counter(r.stock_code for r in rows if r.date in complete_days)
+    appearances = Counter(r.stock_code for d in complete_days for r in by_day[d])
     current = by_day[day]
     archive = None if preview else db.get(PopularityArchive, day)
     daily = DailyQuotes(db, day, [r.stock_code for r in current],
                         current if not settled_quotes_only or (archive and archive.close_confirmed) else (),
-                        live=bool(preview))
+                        live=bool(preview), reused=preview.get("reused") if preview else None)
     stocks = []
     for r in current:
         prev_rank = (previous or {}).get(r.stock_code)
@@ -516,8 +559,15 @@ def get_popularity_overview(db: Session, *, as_of: date | None = None, now: date
         for key in ("pct_change_10d", "pct_change_20d", "pct_change_60d"):
             if metrics[key] is None:
                 metrics[key] = getattr(fact, key, None)
+        metric_sources = {}
+        if preview:
+            for key, value in preview.get("reused", {}).get(r.stock_code, {}).get("metrics", {}).items():
+                if key in metrics and metrics[key] is None:
+                    metrics[key] = value
+                    metric_sources[key] = "core_recall"
         s = {"code": r.stock_code, "name": r.stock_name, "rank": r.rank,
              **quotes, "quote_sources": sources, "suspended": r.stock_code in daily.suspended, "metrics": metrics,
+             **({"metric_sources": metric_sources} if metric_sources else {}),
              "market": r.market, "sector_code": r.sector_code, "sector_name": r.sector_name,
              "rank_change": prev_rank - r.rank if prev_rank is not None else None,
              "appearances_5d": appearances[r.stock_code] if history_days == 5 else None,

@@ -148,6 +148,79 @@ def test_undated_quotes_require_confirmed_latest_close(db, monkeypatch):
     assert service.quote_coverage(db, TODAY) == {"total": 200, "amount": 200, "pct_change": 200, "turnover_rate": 200}
 
 
+def test_live_reuses_same_response_and_daily_update_data_without_more_requests(db, monkeypatch):
+    import httpx
+    from app.services.eastmoney_fetcher import _parse_core_recall_item
+    from app.services import limit_up_detail_service as recall
+
+    items = upstream_rows()
+    by_rank = {int(row[f"GUBA_TOP_REAL_TIME{{{TODAY}}}"]): row for row in items}
+    for rank in (1, 2, 3, 4, 5):
+        for key in ("CHG", "TRADING_VOLUMES", "TURNOVER_RATE"):
+            by_rank[rank].pop(f"{key}{{{TODAY}}}")
+            by_rank[rank].pop(key, None)
+    by_rank[1].update(CHG="0", TRADING_VOLUMES="3亿", TURNOVER_RATE="1.3")
+    by_rank[2].update({"CHG": "9", f"CHG{{{DAYS[-2]}}}": "8", "TURNOVER_RATE": "9"})
+    by_rank[3].update({"CHG": "12", f"CHG{{{TODAY}}}": "—"})
+    parsed = _parse_core_recall_item({
+        "SECURITY_CODE": "000004", "CHG": "8.6", "TURNOVER_RATE": "0",
+        f"INTERVAL_CHG{{2026-11-01|{TODAY}|10|天}}": "12",
+        f"INTERVAL_CHG{{2026-10-25|{DAYS[-2]}|20|天}}": "77",
+        f"DURATION_LIMIT_UP{{2026-11-01|{TODAY}|10|天}}": "2",
+        f"TRADING_VOLUMES{{{TODAY}}}": "2亿",
+    })
+    recalled = {}
+    monkeypatch.setattr(recall, "fetch_core_recall_details", lambda: {"000004": parsed})
+    assert recall.sync_core_recall_ex(db, TODAY, popularity_rows=recalled) == (1, None)
+    assert recalled["000004"]["metrics"] == {"pct_change_10d": 12, "limit_up_days_10d": 2}
+
+    calls = []
+
+    def post(url, *, json, **kwargs):
+        assert json["pageSize"] == 100
+        page = json["pageNo"]
+        calls.append(page)
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"data": {"result": {
+            "total": 200, "dataList": items[(page - 1) * 100:page * 100]}}})
+
+    monkeypatch.setattr(service.prompt_api.httpx, "post", post)
+    now = datetime(2026, 12, 24, 11, tzinfo=service.SH_TZ)
+    coverage = {}
+    assert service.sync_live_popularity(
+        db, TODAY, market_now=now, market_verified=True, coverage=coverage,
+        quote_rows={"000003": {"data_date": TODAY, "pct_change": -3, "amount": 25},
+                    "000005": {"data_date": DAYS[-2], "pct_change": 90}},
+        recall_rows=recalled,
+    ) == (200, None)
+    assert calls == [1, 2]
+    assert coverage["pct_change"] == 196 and coverage["reused_quotes"] == 2
+    rows = service.get_dated_popularity(db, now=now)["stocks"]
+    assert rows[0]["pct_change"] == 0 and rows[0]["amount"] == 3e8
+    assert rows[1]["pct_change"] is None and rows[1]["turnover_rate"] is None
+    assert rows[2]["pct_change"] == -3 and rows[2]["quote_sources"]["pct_change"] == "daily_update_quote"
+    assert rows[3]["pct_change"] is None  # mixed response dates: don't trust undated CHG
+    assert rows[3]["amount"] == 2e8 and rows[3]["quote_sources"]["amount"] == "core_recall"
+    assert rows[3]["metrics"]["pct_change_10d"] == 12 and rows[3]["metrics"]["pct_change_20d"] is None
+    assert rows[3]["metrics"]["limit_up_days_10d"] == 2 and rows[3]["metric_sources"]["pct_change_10d"] == "core_recall"
+    assert rows[4]["pct_change"] is None
+    assert service.get_popularity_overview(db, as_of=TODAY, allow_stale=False)["date"] is None
+    assert calls == [1, 2]
+
+
+def test_undated_live_fields_need_verified_intraday_clock_and_dated_rank(monkeypatch):
+    items = upstream_rows()
+    rank_one = items[-1]
+    rank_one["CHG"] = rank_one.pop(f"CHG{{{TODAY}}}")
+    monkeypatch.setattr(service.prompt_api, "search_all", lambda *a, **kw: (items, 200))
+    now = datetime(2026, 12, 24, 11, tzinfo=service.SH_TZ)
+    assert service.fetch_popularity_on(TODAY, live=True)[0]["pct_change"] is None
+    assert service.fetch_popularity_on(TODAY, live=True, market_now=now - timedelta(days=1))[0]["pct_change"] is None
+    assert service.fetch_popularity_on(TODAY, live=True, market_now=now)[0]["pct_change"] == 2
+    rank_one[f"GUBA_TOP_REAL_TIME{{{DAYS[-2]}}}"] = rank_one.pop(f"GUBA_TOP_REAL_TIME{{{TODAY}}}")
+    with pytest.raises(service.prompt_api.PromptError):
+        service.fetch_popularity_on(TODAY, live=True, market_now=now)
+
+
 def test_repair_only_missing_fields_preserves_rank_and_retries_only_missing_codes(db, monkeypatch):
     stock = Stock(code="000001", name="甲")
     db.add(stock)

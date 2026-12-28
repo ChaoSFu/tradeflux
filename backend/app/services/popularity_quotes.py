@@ -12,15 +12,16 @@ QUOTE_FIELDS = {"amount": "TRADING_VOLUMES", "pct_change": "CHG", "turnover_rate
 
 
 class DailyQuotes:
-    def __init__(self, db, day, codes, archive_rows=(), *, live=False):
+    def __init__(self, db, day, codes, archive_rows=(), *, live=False, reused=None):
         self.rows = {r.stock_code: r for r in archive_rows}
         self.snapshots, self.facts, self.large, self.outcomes, self.partial, self.suspended = {}, {}, {}, {}, {}, set()
+        self.live = live
+        self.reused = reused or {}
         if not codes:
             return
         self.suspended = {code for (code,) in db.query(Stock.code).join(
             StockSuspensionDay, StockSuspensionDay.stock_id == Stock.id
         ).filter(Stock.code.in_(codes), StockSuspensionDay.date == day)}
-        self.live = live
         snapshots = db.query(Stock.code, StockDailySnapshot).join(
             Stock, StockDailySnapshot.stock_id == Stock.id
         ).filter(Stock.code.in_(codes), StockDailySnapshot.date == day)
@@ -60,6 +61,10 @@ class DailyQuotes:
                 sources[field] = ("intraday_snapshot" if self.live and name == "snapshot"
                                   and not self.snapshots[code].is_settled else name)
                 break
+            if values[field] is None and self.live:
+                cached = self.reused.get(code, {}).get("quotes", {}).get(field)
+                if cached:
+                    values[field], sources[field] = cached["value"], cached["source"]
         return values, sources
 
 

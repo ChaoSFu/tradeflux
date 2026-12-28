@@ -38,7 +38,7 @@ def sync_core_recall(db: Session, trade_date: date) -> int:
     return sync_core_recall_ex(db, trade_date)[0]
 
 
-def sync_core_recall_ex(db: Session, trade_date: date) -> Tuple[int, Optional[str]]:
+def sync_core_recall_ex(db: Session, trade_date: date, *, popularity_rows: Optional[dict] = None) -> Tuple[int, Optional[str]]:
     """
     用东财条件选股拉一份"近期活跃股 + 各自的滚动涨停统计"存下来。
 
@@ -70,6 +70,9 @@ def sync_core_recall_ex(db: Session, trade_date: date) -> Tuple[int, Optional[st
     else:
         db.add(AppConfig(key=key, value=val))
     db.commit()
+    if popularity_rows is not None:
+        popularity_rows.update({code: row.popularity_facts for code, row in details.items()
+                                if row.data_date == trade_date and row.popularity_facts})
     return len(details), None
 
 

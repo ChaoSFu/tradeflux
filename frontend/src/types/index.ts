@@ -513,6 +513,7 @@ export interface PopularityStock extends Omit<TurnoverStock, 'amount' | 'pct_cha
   appearances_5d: number | null
   suspended: boolean
   metrics: RankedStockMetrics
+  metric_sources?: Record<string, 'core_recall'>
 }
 
 export type RankedStockMetrics = Partial<Record<

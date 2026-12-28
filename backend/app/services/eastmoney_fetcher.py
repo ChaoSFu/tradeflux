@@ -1760,6 +1760,8 @@ class CoreRecallDetail:
     price: Optional[float] = None
     # 这条数据属于哪天：列名里带的日期（INTERVAL_CHG{起|止|N|天} 的止）。落库前跟目标日核对（2026-11-25）
     data_date: Optional[date] = None
+    # The validated subset shared with the live popularity board (not the archived radar payload).
+    popularity_facts: Optional[dict] = None
 
 
 def _parse_core_recall_item(item: dict) -> Optional[CoreRecallDetail]:
@@ -1814,9 +1816,28 @@ def _parse_core_recall_item(item: dict) -> Optional[CoreRecallDetail]:
     d.pct_change = _f(item.get("CHG"))
     d.turnover_rate = _f(item.get("TURNOVER_RATE"))
     d.price = _f(item.get("NEWEST_PRICE"))
-    from .prompt_api import key_dates
-    ds = key_dates(item)
+    from . import prompt_api
+    ds = prompt_api.key_dates(item)
     d.data_date = max(ds) if ds else None
+    if d.data_date is not None:
+        # Keep only windows whose own end date matches, rather than trusting the latest date of the row.
+        dated = prompt_api.parse_row_on(item, d.data_date)
+        metrics = {f"pct_change_{n}d": v for n, v in dated["intervals"].items() if n in (10, 20, 60)}
+        for n in (10, 20):
+            counts = [val for key, val in item.items() if key.startswith("DURATION_LIMIT_UP{")
+                      and key.split("|")[1:3] == [d.data_date.isoformat(), str(n)]]
+            if len(counts) == 1:
+                metrics[f"limit_up_days_{n}d"] = _i(counts[0])
+        dated_quotes = []
+        single_date = len(set(ds)) == 1
+        d.popularity_facts = {"data_date": d.data_date, "metrics": metrics, "dated_quotes": dated_quotes}
+        for field, key in (("pct_change", "CHG"), ("amount", "TRADING_VOLUMES"), ("turnover_rate", "TURNOVER_RATE")):
+            value = dated[field]
+            if value is not None:
+                dated_quotes.append(field)
+            elif single_date and not any(k.startswith(key + "{") for k in item):
+                value = prompt_api.cn_number(item.get(key))
+            d.popularity_facts[field] = value
     return d
 
 

@@ -2565,6 +2565,7 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
         # 统计没有任何依赖关系；用 try 包住是为了保证东财这个接口挂了也绝不拖垮
         # 已有的 KLine/Stock/Sector 主链路——涨停明细缺一天，页面显示上一份并标注
         # 时间即可，比整个 daily_update 失败的代价小得多。
+        _popularity_recall_rows = {}
         try:
             from app.services.limit_up_detail_service import (
                 sync_limit_up_details, sync_core_recall_ex,
@@ -2572,7 +2573,8 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
             lu_n, bb_n, lu_warnings = sync_limit_up_details(db, target_date)
             # 板块核心召回名单：本地从快照数涨停日会因历史缺口偏低（实测覆盖率94.3%），
             # 偏低就是漏召回，用东财服务端算好的结果兜底，见 CORE_RECALL_KEYWORD 注释
-            recall_n, recall_why = sync_core_recall_ex(db, target_date)
+            recall_n, recall_why = sync_core_recall_ex(
+                db, target_date, popularity_rows=_popularity_recall_rows if not run_settled else None)
             log.info(f"涨停板块雷达：涨停明细 {lu_n} 只 / 炸板明细 {bb_n} 只 / 核心召回名单 {recall_n} 只"
                      + (f"（{recall_why}）" if recall_why else ""))
             for w in lu_warnings:
@@ -2768,8 +2770,18 @@ def run_daily_update(target_date: date, skip_boards: bool = False) -> dict:
                 if remaining < 2:
                     log.info(f"人气榜：{target_date} 盘中更新跳过（任务余量不足，未发请求）")
                 else:
-                    n, reason = sync_live_popularity(db, target_date, market_now=market_now)
-                    log.info(f"人气榜：{target_date} " + (f"盘中快照更新 {n} 只" if n else f"跳过（{reason}，未发请求）"))
+                    coverage = {}
+                    n, reason = sync_live_popularity(
+                        db, target_date, market_now=market_now, market_verified=_market_probed,
+                        quote_rows=_today_prompt_rows, recall_rows=_popularity_recall_rows, coverage=coverage)
+                    if n:
+                        log.info(f"人气榜：{target_date} 盘中快照更新 {n} 只｜"
+                                 f"榜单自带涨幅 {coverage['pct_change']}/{n}、成交额 {coverage['amount']}/{n}、"
+                                 f"换手率 {coverage['turnover_rate']}/{n}；"
+                                 f"复用本轮已有行情 {coverage['reused_quotes']} 只、区间或涨停统计 "
+                                 f"{coverage['reused_metrics']} 只（不另发请求）")
+                    else:
+                        log.info(f"人气榜：{target_date} 跳过（{reason}，未发请求）")
             except Exception as e:
                 message = f"人气榜 {target_date} 盘中更新失败（保留上次同日快照）：{e}"
                 api_warnings.append(message)

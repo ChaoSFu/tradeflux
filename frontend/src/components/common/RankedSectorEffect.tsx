@@ -308,6 +308,8 @@ export function StockDetailTable({
             const full = stockByCode.get(s.code)
             const rankChange = 'rank_change' in s ? s.rank_change : null
             const appearances = 'appearances_5d' in s ? s.appearances_5d : null
+            const metricTitle = (key: string) => 'metric_sources' in s && s.metric_sources?.[key] === 'core_recall'
+              ? '东财核心召回 · 复用同日结果；区间涨幅为复合口径' : undefined
             return (
               <tr
                 key={s.code}
@@ -360,11 +362,11 @@ export function StockDetailTable({
                     <span className={cn('font-bold', full.today_board_count >= 3 ? 'text-dragon' : 'text-up')}>{full.today_board_count}板</span>
                   ) : <span className="text-text-muted/50">—</span>}
                 </td>
-                <td className="px-2 py-2 font-mono text-right">{numOrDash(full?.limit_up_days_10d)}</td>
-                <td className="px-2 py-2 font-mono text-right">{numOrDash(full?.limit_up_days_20d)}</td>
-                <td className="px-2 py-2 font-mono text-right">{pctOrDash(full?.pct_change_10d)}</td>
-                <td className="px-2 py-2 font-mono text-right">{pctOrDash(full?.pct_change_20d)}</td>
-                <td className="px-2 py-2 font-mono text-right">{pctOrDash(full?.pct_change_60d)}</td>
+                <td className="px-2 py-2 font-mono text-right" title={metricTitle('limit_up_days_10d')}>{numOrDash(full?.limit_up_days_10d)}</td>
+                <td className="px-2 py-2 font-mono text-right" title={metricTitle('limit_up_days_20d')}>{numOrDash(full?.limit_up_days_20d)}</td>
+                <td className="px-2 py-2 font-mono text-right" title={metricTitle('pct_change_10d')}>{pctOrDash(full?.pct_change_10d)}</td>
+                <td className="px-2 py-2 font-mono text-right" title={metricTitle('pct_change_20d')}>{pctOrDash(full?.pct_change_20d)}</td>
+                <td className="px-2 py-2 font-mono text-right" title={metricTitle('pct_change_60d')}>{pctOrDash(full?.pct_change_60d)}</td>
                 <td className="px-2 py-2 font-mono text-right">
                   {numOrDash(full?.leader_score == null ? null : Math.round(full.leader_score))}
                 </td>
